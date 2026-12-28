@@ -1,0 +1,300 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#17453b">
+<title>Nashoba Valley</title>
+<style>
+:root {
+  --spruce: #17453b; --spruce-deep: #0d2b25; --snow: #f5f9fa; --blaze: #f3b833; --barn: #a83226; --ink: #15262c;
+  --panel: var(--snow); --text: var(--ink); --soft: #4b5f66; --rule: #c3d0d3; --hover: #dfeae8; --on: var(--spruce); --on-text: #fff;
+  --display: Futura, "Avenir Next", "Century Gothic", "URW Gothic", "Trebuchet MS", sans-serif;
+  --body: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  --gap: 12px;
+}
+:root[data-time=night] {
+  --panel: #0f2e28; --text: #eef5f3; --soft: #a9c0ba; --rule: #2f544b; --hover: #1d4a40; --on: var(--blaze); --on-text: var(--ink);
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; height: 100%; overflow: hidden; overscroll-behavior: none; background: #c9dae3; }
+body { font: 14px/1.4 var(--body); color: var(--text); -webkit-text-size-adjust: 100%; }
+[hidden] { display: none !important; }
+button { font: inherit; color: inherit; background: none; border: 0; padding: 0; cursor: pointer; touch-action: manipulation; -webkit-tap-highlight-color: transparent; }
+:focus-visible { outline: 3px solid var(--blaze); outline-offset: -3px; box-shadow: inset 0 0 0 5px var(--ink); }
+#view { position: fixed; inset: 0; width: 100%; height: 100%; display: block; touch-action: none; cursor: grab; user-select: none; -webkit-user-select: none; }
+#view:focus-visible { outline: none; box-shadow: none; }
+#view.dragging { cursor: grabbing; }
+
+/* signs standing on the hill */
+#labels { position: fixed; inset: 0; overflow: hidden; pointer-events: none; contain: strict; }
+.sign { position: absolute; left: 0; top: 0; opacity: 0; visibility: hidden; transition: opacity .18s, visibility 0s .18s; will-change: transform; }
+.sign.show { opacity: 1; visibility: visible; transition: opacity .18s; }
+.sign b { position: absolute; left: 0; bottom: 12px; transform: translateX(-50%); display: flex; align-items: center; gap: 6px; white-space: nowrap;
+  font: 600 12.5px/1 var(--display); padding: 5px 8px 5px 7px; background: #fff; color: var(--ink); border: 1px solid var(--ink); border-radius: 2px; }
+.sign::after { content: ""; position: absolute; left: -.75px; bottom: 0; width: 1.5px; height: 12px; background: var(--ink); }
+.sign.lift b { background: var(--spruce); color: #fff; border-color: #fff; }
+.sign.building b { background: var(--barn); color: #fff; border-color: #fff; }
+.sign.lift::after, .sign.building::after { background: #fff; }
+
+.mark { flex: none; display: inline-block; width: 11px; height: 11px; }
+.mark.novice { background: #16834a; border-radius: 50%; }
+.mark.intermediate { background: #1c5dc0; }
+.mark.advanced { background: #0c1114; transform: rotate(45deg) scale(.86); }
+.mark.sled { background: #c25414; clip-path: polygon(50% 0, 100% 100%, 0 100%); }
+:root[data-time=night] .group .mark { box-shadow: 0 0 0 1.5px #fff; }
+:root[data-time=night] .group .mark.sled { box-shadow: none; background: #f08a4b; }
+
+.panel { position: fixed; background: var(--panel); color: var(--text); border: 1px solid var(--ink); border-radius: 3px; }
+
+/* trail board */
+#board { left: var(--gap); top: var(--gap); width: 232px; max-height: calc(100% - 78px); display: flex; flex-direction: column; overflow: hidden; }
+#board header { background: var(--spruce); color: #fff; padding: 11px 12px 0; flex: none; }
+#board h1 { font: 600 20px/1.1 var(--display); margin: 0; letter-spacing: -.01em; }
+#skyline { display: block; width: calc(100% + 24px); height: 30px; margin: 2px -12px 0; }
+#placesBtn { flex: none; display: flex; justify-content: space-between; align-items: center; min-height: 36px; padding: 0 12px; font-weight: 600; text-align: left; }
+#placesBtn::after, #mapBtn::after { content: ""; width: 7px; height: 7px; border: solid currentColor; border-width: 0 2px 2px 0; transform: translateY(-2px) rotate(45deg); }
+[aria-expanded=true]#placesBtn::after, [aria-expanded=true]#mapBtn::after { transform: translateY(2px) rotate(225deg); }
+#places { overflow-y: auto; border-top: 1px solid var(--rule); padding: 2px 0 8px; overscroll-behavior: contain; scrollbar-width: thin; }
+.group h2 { display: flex; align-items: center; gap: 8px; margin: 10px 12px 3px; font: 600 14px/1.2 var(--display); }
+.group ul { list-style: none; margin: 0; padding: 0; }
+.group button { display: block; width: 100%; text-align: left; padding: 4px 12px 4px 31px; }
+.group button:hover, #placesBtn:hover, #mapBtn:hover, #tools button:hover { background: var(--hover); }
+.group button[aria-current=true] { background: var(--on); color: var(--on-text); }
+
+/* tools */
+#tools { position: fixed; right: var(--gap); top: var(--gap); display: flex; gap: 8px; color: var(--text); }
+#tools > div { display: flex; align-items: center; background: var(--panel); border: 1px solid var(--ink); border-radius: 3px; overflow: hidden; }
+#tools span { padding: 0 10px; color: var(--soft); }
+#tools button { height: 36px; padding: 0 11px; border-left: 1px solid var(--rule); white-space: nowrap; }
+#tools > div > button:first-child { border-left: 0; }
+#tools button[aria-pressed=true] { background: var(--on); color: var(--on-text); }
+#tools #ski { background: var(--blaze); color: var(--ink); font-weight: 700; padding: 0 16px; }
+#tools #ski:hover { background: #ffcc55; }
+#trailsBtn, #sound { display: none; }
+#viewBtn { display: none; }
+
+/* instrument */
+#inst { right: var(--gap); bottom: var(--gap); width: 226px; overflow: hidden; }
+#mapBtn { display: flex; width: 100%; justify-content: space-between; align-items: center; min-height: 30px; padding: 0 10px; font-weight: 600; }
+#map { display: block; width: 100%; aspect-ratio: 1; cursor: crosshair; border-top: 1px solid var(--ink); touch-action: manipulation; }
+#profile { display: block; width: 100%; height: 42px; border-top: 1px solid var(--ink); }
+#read { display: grid; grid-template-columns: 1fr 1fr 1fr; margin: 0; border-top: 1px solid var(--rule); }
+#read div { padding: 6px 4px 7px 10px; }
+#read div + div { border-left: 1px solid var(--rule); }
+#read dt { font-size: 11.5px; color: var(--soft); white-space: nowrap; }
+#read dd { margin: 0; font-weight: 600; font-variant-numeric: tabular-nums; white-space: nowrap; }
+
+#credits { position: fixed; left: var(--gap); bottom: var(--gap); max-width: min(470px, calc(100% - 270px)); font-size: 11.5px; line-height: 1.35; padding: 4px 7px; background: var(--panel); color: var(--text); border-radius: 2px; }
+#credits a { color: inherit; }
+#note { position: fixed; left: 50%; bottom: 62px; transform: translateX(-50%); max-width: calc(100% - 32px); padding: 8px 14px; background: var(--spruce-deep); color: #fff; font: 600 15px/1.3 var(--display); border: 1px solid #fff; border-radius: 2px; text-align: center; pointer-events: none; opacity: 0; visibility: hidden; transition: opacity .2s, visibility 0s .2s; }
+#note.show { opacity: 1; visibility: visible; transition: opacity .2s; }
+
+/* ski mode: a clean view with a few small signs */
+.skiing #board:not(.peek), body.skiing #tour, body.skiing #lift, .skiing #read, .skiing #profile, .skiing #credits .more { display: none; }
+.skiing.peek #hud { visibility: hidden; }
+.skiing #trailsBtn, .skiing #sound, .skiing #viewBtn { display: block; }
+.skiing #tools { flex-direction: column; align-items: flex-end; gap: 4px; }
+.skiing #tools:not(.open) .fold { display: none; }
+.skiing #tools.open { z-index: 3; }
+.skiing #inst { width: 168px; }
+@media (min-width: 621px) and (min-height: 521px) { /* readouts go up top so your hands stay in view */
+  .skiing #hud { top: calc(12px + env(safe-area-inset-top)); bottom: auto; } .skiing #inst { top: calc(60px + env(safe-area-inset-top)); bottom: auto; }
+}
+.skiing #credits { font-size: 11px; padding: 2px 6px; bottom: calc(4px + env(safe-area-inset-bottom)); }
+.skiing #note { bottom: 124px; }
+#hud { left: var(--gap); bottom: calc(30px + env(safe-area-inset-bottom)); display: grid; grid-template-columns: auto auto; background: #fff; color: var(--ink); }
+#hTrail { grid-column: 1 / 3; display: flex; align-items: center; gap: 8px; margin: 0; padding: 7px 12px 6px 11px; font: 600 15px/1.2 var(--display); border-bottom: 1px solid var(--ink); white-space: nowrap; }
+#hSpeed { margin: 0; padding: 4px 12px 6px; font: 600 14px/1 var(--display); min-width: 104px; }
+#hSpeed b { font-size: 38px; letter-spacing: -.03em; font-variant-numeric: tabular-nums; margin-right: 5px; }
+#hud dl { margin: 0; padding: 7px 12px 6px; border-left: 1px solid #c3d0d3; min-width: 104px; }
+#hud dl div { display: flex; justify-content: space-between; gap: 12px; line-height: 1.35; }
+#hud dt { color: #4b5f66; } #hud dd { margin: 0; font-weight: 600; font-variant-numeric: tabular-nums; white-space: nowrap; }
+#centre { position: fixed; left: 50%; bottom: calc(34px + env(safe-area-inset-bottom)); transform: translateX(-50%); width: max-content; max-width: calc(100% - 24px); display: flex; flex-direction: column; align-items: center; gap: 8px; pointer-events: none; }
+#prompt { display: flex; align-items: center; gap: 10px; background: #fff; color: var(--ink); border: 1px solid var(--ink); border-radius: 3px; padding: 7px 14px 7px 7px; font: 600 16px/1.2 var(--display); }
+#prompt kbd { font: 700 14px/1 var(--display); min-width: 28px; text-align: center; padding: 7px 8px; background: var(--blaze); border: 1px solid var(--ink); border-radius: 2px; }
+.touch #prompt { padding-left: 14px; } .touch #prompt kbd { display: none; }
+#ride { width: min(380px, calc(100vw - 24px)); background: var(--spruce); color: #fff; border: 1px solid #fff; border-radius: 3px; padding: 7px 12px 8px; }
+#ride p { display: flex; justify-content: space-between; gap: 12px; margin: 0; } #ride b { font: 600 14px/1.3 var(--display); } #rLeft { font-variant-numeric: tabular-nums; }
+#ride > i { display: block; height: 4px; margin: 6px 0; background: #0d2b25; } #ride > i i { display: block; height: 100%; transform-origin: 0 50%; transform: scaleX(0); background: var(--blaze); }
+#ride small { font-size: 12.5px; }
+#summary { position: fixed; left: 50%; top: 22%; transform: translateX(-50%); background: #fff; color: var(--ink); border: 1px solid var(--ink); border-radius: 3px; padding: 10px 16px 11px; text-align: center; white-space: nowrap; pointer-events: none; opacity: 0; visibility: hidden; transition: opacity .3s, visibility 0s .3s; }
+#summary.show { opacity: 1; visibility: visible; transition: opacity .3s; }
+#summary b { display: flex; justify-content: center; align-items: center; gap: 8px; font: 600 18px/1.2 var(--display); margin-bottom: 3px; }
+#pause { position: fixed; left: 50%; top: 50%; transform: translate(-50%, -50%); width: min(290px, calc(100% - 24px)); z-index: 2; overflow: hidden; }
+#pause h2 { font: 600 18px/1.2 var(--display); margin: 0; padding: 12px 16px; background: var(--spruce); color: #fff; }
+#pause button, #skiMenu button { display: block; width: 100%; min-height: 44px; padding: 0 16px; text-align: left; font-weight: 600; border-top: 1px solid var(--rule); }
+#pause button:hover, #skiMenu button:hover { background: var(--hover); }
+#pause #resume { background: var(--blaze); color: var(--ink); border-top: 0; }
+#skiMenu { z-index: 4; min-width: 190px; overflow: hidden; } #skiMenu button:first-child { border-top: 0; }
+#flash { position: fixed; inset: 0; background: var(--snow); opacity: 0; pointer-events: none; }
+#flash.go { animation: flash .45s ease-out; } @keyframes flash { from { opacity: 1; } to { opacity: 0; } }
+.sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+
+/* touch */
+#act { position: fixed; right: 14px; bottom: calc(44px + env(safe-area-inset-bottom)); display: none; flex-direction: column; gap: 8px; }
+.touch.skiing #act { display: flex; }
+#act button { min-width: 84px; height: 54px; padding: 0 12px; background: var(--panel); color: var(--text); border: 1px solid var(--ink); border-radius: 3px; font-weight: 600; touch-action: none; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
+#act button.main { background: var(--blaze); color: var(--ink); } #act button.held { background: var(--on); color: var(--on-text); }
+#lift { position: fixed; right: 14px; bottom: calc(58px + env(safe-area-inset-bottom)); display: none; flex-direction: column; gap: 8px; }
+#lift button { width: 60px; height: 52px; background: var(--panel); color: var(--text); border: 1px solid var(--ink); border-radius: 3px; font-weight: 600; touch-action: none; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
+#lift button.held { background: var(--on); color: var(--on-text); }
+.touch #lift { display: flex; }
+.touch #inst { bottom: auto; top: 60px; }
+#stick { position: fixed; width: 104px; height: 104px; margin: -52px 0 0 -52px; border: 2px solid #fff; outline: 1px solid var(--ink); border-radius: 50%; background: #15262c40; pointer-events: none; }
+#stick i { position: absolute; left: 50%; top: 50%; width: 42px; height: 42px; margin: -21px 0 0 -21px; border-radius: 50%; background: #fff; border: 1px solid var(--ink); }
+
+/* help */
+dialog { width: min(520px, calc(100% - 24px)); max-height: calc(100% - 24px); padding: 0; border: 1px solid var(--ink); border-radius: 3px; background: var(--panel); color: var(--text); }
+dialog::backdrop { background: #0d2b2599; }
+dialog header { position: sticky; top: 0; display: flex; justify-content: space-between; align-items: center; background: var(--spruce); color: #fff; padding-left: 18px; }
+dialog h2 { font: 600 18px/1.2 var(--display); margin: 0; }
+dialog header button { padding: 12px 18px; font-weight: 600; }
+dialog dl { display: grid; grid-template-columns: max-content 1fr; gap: 7px 18px; margin: 16px 18px; }
+dialog dt { font-weight: 600; } dialog dd { margin: 0; }
+dialog h3 { font: 600 15px/1.2 var(--display); margin: 16px 18px -6px; }
+dialog p { margin: 0 18px 16px; color: var(--soft); max-width: 62ch; }
+
+/* loading */
+#load { position: fixed; inset: 0; z-index: 10; display: grid; place-items: center; padding: 24px; background: var(--spruce); color: #fff; }
+#load > div { width: min(400px, 100%); }
+#load h1 { font: 600 34px/1.05 var(--display); letter-spacing: -.02em; margin: 0 0 20px; }
+#bar { height: 8px; border: 1px solid #fff; border-radius: 2px; padding: 1px; }
+#bar i { display: block; height: 100%; width: 100%; transform-origin: 0 50%; transform: scaleX(0); background: var(--blaze); }
+#load p { margin: 12px 0 0; max-width: 60ch; }
+#load.failed #bar { display: none; }
+#load.failed h1 { font-size: 26px; margin-bottom: 8px; }
+#load button { margin-top: 18px; padding: 10px 16px; background: var(--blaze); color: var(--ink); font-weight: 600; border-radius: 2px; }
+#detail { font-size: 12.5px; opacity: .85; overflow-wrap: anywhere; }
+
+@media (max-width: 1000px) {
+  #viewBtn { display: block; }
+  #tools { flex-direction: column; align-items: flex-end; gap: 4px; }
+  #tools:not(.open) .fold { display: none; }
+  #tools .fold { width: 256px; }
+  #tools .fold button { flex: 1 1 auto; min-height: 42px; }
+  #tools.open { z-index: 3; }
+}
+@media (max-width: 620px) {
+  :root { --gap: 8px; }
+  #board { width: 168px; max-height: calc(100% - 70px); }
+  #board.open { width: calc(100% - 16px); z-index: 2; max-height: 62%; }
+  #board header { padding: 8px 10px 0; } #board h1 { font-size: 17px; } #skyline { height: 20px; }
+  #board.open .group button { padding-top: 9px; padding-bottom: 9px; }
+  #placesBtn { min-height: 42px; padding: 0 10px; }
+  #tools { top: var(--gap); } #tools button { height: 42px; padding: 0 12px; }
+  body:has(#board.open) #tools { z-index: 3; }
+  #inst, .touch #inst { top: 60px; bottom: auto; width: 128px; }
+  #mapBtn { min-height: 36px; }
+  #profile { display: none; }
+  #read { grid-template-columns: 1fr; }
+  #read div { display: flex; justify-content: space-between; padding: 3px 8px; } #read div + div { border-left: 0; }
+  #read dd { font-size: 13px; }
+  #credits { right: var(--gap); max-width: none; font-size: 11px; bottom: calc(var(--gap) + env(safe-area-inset-bottom)); }
+  #note, .skiing #note { bottom: 190px; width: max-content; }
+  #board:not(.open) { width: 146px; } #tools button { padding: 0 9px; } #tools #ski { padding: 0 11px; }
+  .skiing #inst { width: 112px; } .skiing #tools .fold { width: 256px; } .skiing #board.open { top: 60px; } .skiing #credits { font-size: 10px; }
+  #hud { top: 60px; bottom: auto; } #hTrail { font-size: 14px; padding: 6px 10px; } #hSpeed { padding: 3px 10px 5px; min-width: 88px; } #hSpeed b { font-size: 30px; } #hud dl { min-width: 0; padding: 5px 10px; font-size: 13px; }
+  .touch #centre { bottom: calc(120px + env(safe-area-inset-bottom)); left: 12px; right: 112px; width: auto; max-width: none; transform: none; } .touch #ride { width: 100%; }
+  #summary { top: 236px; white-space: normal; width: max-content; max-width: calc(100% - 24px); }
+  dialog dl { grid-template-columns: 1fr; gap: 0; } dialog dd { margin-bottom: 9px; }
+}
+@media (max-height: 520px) {
+  #inst { width: 150px; } #profile { display: none; }
+  #read { grid-template-columns: 1fr; } #read div { display: flex; justify-content: space-between; padding: 1px 8px; } #read div + div { border-left: 0; }
+  .skiing #inst { width: 112px; } .touch #act { flex-direction: row-reverse; bottom: 30px; } .touch #centre { bottom: 92px; } .skiing #note { bottom: 160px; } #summary { top: 12%; }
+  .touch #lift { flex-direction: row; right: 176px; bottom: 14px; } #note { bottom: 74px; }
+}
+@media (prefers-reduced-motion: reduce) { * { transition: none !important; animation: none !important; } }
+</style>
+</head>
+<body>
+<canvas id="view" tabindex="0" aria-label="3D view of the ski area. Fly with W A S D, turn with J and L. Press G to ski. Open Help for all controls."></canvas>
+<div id="labels" aria-hidden="true"></div>
+<div id="stick" hidden><i></i></div>
+
+<section id="board" class="panel" aria-label="Places">
+  <header><h1>Nashoba Valley</h1><canvas id="skyline" aria-hidden="true"></canvas></header>
+  <button id="placesBtn" aria-expanded="false" aria-controls="places">Trails and lifts</button>
+  <nav id="places" hidden aria-label="Fly to a place"></nav>
+</section>
+
+<div id="tools" role="group" aria-label="View options">
+  <div><button id="ski" title="Ski the mountain (G)">Ski</button><button id="trailsBtn" aria-expanded="false" aria-controls="board">Trails</button><button id="tour">Tour</button><button id="sound" title="Sound (M)">Sound</button><button id="help">Help</button><button id="viewBtn" aria-expanded="false">Options</button></div>
+  <div class="fold" role="group" aria-label="Time of day"><button data-time="day">Day</button><button data-time="dusk">Dusk</button><button data-time="night">Night</button></div>
+  <div class="fold"><button data-opt="labels">Labels</button><button data-opt="trailLines">Trail lines</button><button data-opt="snow">Snowfall</button></div>
+  <div class="fold" role="group" aria-label="Picture quality"><span>Quality</span><button data-quality="high" title="High quality">High</button><button data-quality="low" title="Low quality, runs faster">Low</button></div>
+</div>
+
+<section id="inst" class="panel" aria-label="Map and flight readings">
+  <button id="mapBtn" aria-expanded="true" aria-controls="map">Map</button>
+  <canvas id="map" role="img" aria-label="Map of the ski area, north up, showing where you are. Click to fly to a spot."></canvas>
+  <canvas id="profile" role="img" aria-label="Side view of the ground ahead of you"></canvas>
+  <dl id="read"><div><dt>Elevation</dt><dd id="rElev">0 ft</dd></div><div><dt>Height</dt><dd id="rAgl">0 ft</dd></div><div><dt>Speed</dt><dd id="rSpd">0 mph</dd></div></dl>
+</section>
+
+<div id="lift"><button data-up="1">Up</button><button data-up="-1">Down</button></div>
+<div id="note" role="status"></div>
+<div id="credits">Elevation and imagery: USGS. Map data © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a> contributors.<span class="more"> Unofficial fan project, not affiliated with the ski area.</span></div>
+
+<section id="hud" class="panel" aria-label="Your run" hidden>
+  <p id="hTrail"><span class="mark" hidden></span><span id="hName">On foot</span></p>
+  <p id="hSpeed"><b id="hMph">0</b>mph</p>
+  <dl><div><dt>Vertical</dt><dd id="hDown">0 ft</dd></div><div><dt>Runs</dt><dd id="hRuns">0</dd></div></dl>
+</section>
+<div id="centre" aria-hidden="true">
+  <div id="prompt" hidden><kbd id="pKey">E</kbd><span id="pText"></span></div>
+  <div id="ride" hidden><p><b id="rName"></b><span id="rLeft"></span></p><i><i id="rBar"></i></i><small id="rHint">Hold Shift to speed up</small></div>
+</div>
+<div id="act" role="group" aria-label="Skier actions"><button data-act="reset" class="main" hidden>Stand up</button><button data-act="use" class="main" hidden>Lift</button><button data-act="hurry" hidden>Faster</button><button data-act="skis" hidden>Skis on</button><button data-act="jump" hidden>Jump</button></div>
+<div id="summary" role="status"></div>
+<section id="pause" class="panel" aria-labelledby="pauseTitle" hidden>
+  <h2 id="pauseTitle">Paused</h2>
+  <button id="resume">Resume</button><button id="pickTrail">Pick a trail</button><button id="restart">Restart at the lodge</button><button id="leave">Back to flying</button>
+</section>
+<div id="skiMenu" class="panel" role="group" aria-label="Where to start skiing" hidden><button data-from="lodge">Start at the lodge</button><button data-from="here">Start here</button></div>
+<div id="flash" aria-hidden="true"></div>
+<div id="say" class="sr" aria-live="polite"></div>
+
+<dialog id="helpBox" aria-labelledby="helpTitle">
+  <header><h2 id="helpTitle">Controls</h2><button id="helpClose">Close</button></header>
+  <h3>Skiing</h3>
+  <dl>
+    <dt>Start and stop</dt><dd>The Ski button or G. Press G again to go back to flying. Esc pauses.</dd>
+    <dt>Look around</dt><dd>Move the mouse, drag, or use J, L, I and K</dd>
+    <dt>On foot</dt><dd>W A S D or the arrow keys. Hold Shift to run, press Space to hop.</dd>
+    <dt>Skis on or off</dt><dd>F</dd>
+    <dt>Turn</dt><dd>A and D, or left and right</dd>
+    <dt>Go</dt><dd>W pushes with your poles when slow and tucks when fast</dd>
+    <dt>Slow down and stop</dt><dd>S. Keep holding it to stop.</dd>
+    <dt>Jump</dt><dd>Hold Space to crouch, let go to pop</dd>
+    <dt>Ride a lift</dt><dd>E when you stand near one. Hold Shift to speed up the ride. You get off by yourself at the top.</dd>
+    <dt>Get up</dt><dd>R, after a fall or when stuck</dd>
+    <dt>Sound</dt><dd>M turns it off and on</dd>
+    <dt>On a touch screen</dt><dd>Left thumb steers and brakes, right thumb looks. Buttons appear when you can use them.</dd>
+  </dl>
+  <h3>Flying</h3>
+  <dl>
+    <dt>Look around</dt><dd>Click the view, then move the mouse. Esc lets go. Dragging works too, as do J, L, I and K.</dd>
+    <dt>Move</dt><dd>W A S D or the arrow keys. You fly the way you look.</dd>
+    <dt>Up</dt><dd>Space or E</dd>
+    <dt>Down</dt><dd>Shift, Q or C</dd>
+    <dt>Speed</dt><dd>Mouse wheel, or the minus and plus keys</dd>
+    <dt>On a touch screen</dt><dd>Left thumb moves, right thumb looks. Use the Up and Down buttons for height.</dd>
+    <dt>Jump to a place</dt><dd>Pick it from Trails and lifts, or click the map. While skiing, this puts you there on your skis.</dd>
+    <dt>Tour</dt><dd>Glides around the hill. Any input stops it.</dd>
+  </dl>
+  <p>In the flyover, height means your height above the ground, and the strip under the map shows the ground ahead of you. If the motion is jerky, switch the quality to Low.</p>
+</dialog>
+
+<div id="load" role="alert"><div>
+  <h1 id="loadTitle">Nashoba Valley</h1>
+  <div id="bar"><i></i></div>
+  <p id="loadText">Reading the page</p>
+  <p id="detail" hidden></p>
+  <button id="retry" hidden>Reload the page</button>
+</div></div>
+<noscript><p style="position:fixed;z-index:11;left:24px;bottom:24px;color:#fff">This page needs JavaScript. Turn it on and reload.</p></noscript>
+<!--SCRIPTS-->
+</body>
+</html>

@@ -1,0 +1,457 @@
+// First-person walking, chairlift riding and skiing. Pure logic: no DOM, no WebGL, no randomness.
+// Physics runs at a fixed 120 Hz and the picture is interpolated between the last two steps, so the
+// path is the same at any frame rate. On the lift the rider is placed from the shared clock t with the
+// renderer's own chair formula, so the seat under you is always the seat that is drawn.
+(() => {
+  const NV = (window.NV = window.NV || {});
+  const S = 2000, DT = 1 / 120, G = 9.81, PI = Math.PI, TAU = PI * 2;
+  const { sin, cos, abs, hypot, exp, min, max, atan2, atan, floor, sign, sqrt } = Math;
+  const clamp = (v, a, b) => (v < a ? a : v > b ? b : v), mix = (a, b, k) => a + (b - a) * k;
+  const smooth = (a, b, v) => { const k = clamp((v - a) / (b - a), 0, 1); return k * k * (3 - 2 * k); };
+  const wrap = (a) => a - TAU * Math.round(a / TAU), near = (ref, a) => ref + wrap(a - ref); // a, on the same turn as ref
+  const num = (v) => (Number.isFinite(v) ? v : 0);
+
+  const T = { // tuning
+    muGroomed: 0.03, muSnow: 0.04, muWoods: 0.09, muIce: 0.02, muPaved: 0.35, // glide friction by surface
+    drag: 0.0076, dragTuck: 0.0037, dragEdge: 0.55,          // quadratic air drag, 1/m
+    grip: 6.5, gripEdge: 11.5, gripStop: 8,  // sideways hold in m/s2: flat ski, full edge, hockey stop
+    radius: 8, radiusV: 0.42,                // full-edge turn radius = radius + radiusV * speed
+    edgeIn: 16, edgeOut: 19,                 // edging spring rates, 1/s
+    wedge: 3.4, skate: 2.6, skateTop: 4.4,   // m/s2, m/s2, m/s
+    hockeyFrom: 5.5, stick: 1,            // m/s; how many g the legs reach down with before the skis leave the snow
+    crash: 6.5, walk: 1.6, run: 3.6,         // m/s
+    eyeWalk: 1.68, eyeSki: 1.45, eyeTuck: 1.02, eyeSeat: 0.8, seat: -2.71, seatY: 0.72,
+    fov: 1.13, fovFast: 1.35, reach: 9,
+  };
+
+  NV.createSkier = function (world, engine, models) {
+    const hAt = engine.heightAt, clsAt = (x, z) => engine.cls[clamp(Math.round(z), 0, S - 1) * S + clamp(Math.round(x), 0, S - 1)];
+
+    // ---------- the snow surface: heights averaged over about 1.2 m, with a matching slope
+    const srf = { y: 0, gx: 0, gz: 0 };
+    function surf(x, z) {
+      const r = 1.2, a = hAt(x - r, z - r), b = hAt(x, z - r), c = hAt(x + r, z - r), d = hAt(x - r, z), e = hAt(x, z), f = hAt(x + r, z), g = hAt(x - r, z + r), h = hAt(x, z + r), i = hAt(x + r, z + r);
+      srf.y = (4 * e + 2 * (b + d + f + h) + a + c + g + i) / 16;
+      srf.gx = (c + 2 * f + i - a - 2 * d - g) / (8 * r); srf.gz = (g + 2 * h + i - a - 2 * b - c) / (8 * r);
+      return srf;
+    }
+
+    // ---------- things to bump into
+    const CELL = 4, NC = S / CELL, tr = engine.trees, head = new Int32Array(NC * NC).fill(-1), next = new Int32Array(tr.length / 5);
+    for (let i = 0; i < next.length; i++) { const k = clamp(floor(tr[i * 5 + 2] / CELL), 0, NC - 1) * NC + clamp(floor(tr[i * 5] / CELL), 0, NC - 1); next[i] = head[k]; head[k] = i; }
+    const posts = [], polys = []; // [x, z, r], {p, x0, x1, z0, z1}
+    const inPoly = (x, z, p) => { let c = false; for (let i = 0, j = p.length - 1; i < p.length; j = i++) if (p[i][1] > z !== p[j][1] > z && x < ((p[j][0] - p[i][0]) * (z - p[i][1])) / (p[j][1] - p[i][1]) + p[i][0]) c = !c; return c; };
+    const np = [0, 0, 0];
+    const nearest = (x, z, p, closed) => { let m = 1e9; for (let i = 0; i < p.length - (closed ? 0 : 1); i++) { const a = p[i], b = p[(i + 1) % p.length], dx = b[0] - a[0], dz = b[1] - a[1], k = clamp(((x - a[0]) * dx + (z - a[1]) * dz) / (dx * dx + dz * dz || 1), 0, 1), px = a[0] + dx * k, pz = a[1] + dz * k, d = hypot(x - px, z - pz); if (d < m) { m = d; np[0] = px; np[1] = pz; } } np[2] = m; return m; };
+    const addPoly = (p) => polys.push({ p, x0: min(...p.map((q) => q[0])) - 1, x1: max(...p.map((q) => q[0])) + 1, z0: min(...p.map((q) => q[1])) - 1, z1: max(...p.map((q) => q[1])) + 1 });
+    const chairs = world.lifts.filter((l) => l.type === 'chair_lift');
+    const area = (p) => abs(p.reduce((s, a, i) => { const b = p[(i + 1) % p.length]; return s + a[0] * b[1] - b[0] * a[1]; }, 0)) / 2;
+    for (const b of world.buildings) { // two small footprints on lift terminals are raised drive housings: you ski under them
+      if (!b.name && area(b.pts) < 60 && chairs.some((l) => [l.pts[0], l.pts[l.pts.length - 1]].some((t) => inPoly(t[0], t[1], b.pts) || nearest(t[0], t[1], b.pts, true) < 2.5))) continue;
+      addPoly(b.pts);
+      if (b.name === 'Main Lodge') addPoly([[945, 954], [940.1, 952.9], [935.9, 971.1], [957, 976], [958, 971], [942, 967]]); // its deck
+    }
+
+    // ---------- the four chairlifts
+    const right2 = (d) => [-d[1], d[0]], unit = (a, b) => { const l = hypot(b[0] - a[0], b[1] - a[1]) || 1; return [(b[0] - a[0]) / l, (b[1] - a[1]) / l]; };
+    const ropeAt = (L, d, o) => { // same polyline walk as the renderer's moveChairs
+      const { pts, s } = L; let lo = 1, hi = s.length - 1; while (lo < hi) { const m = (lo + hi) >> 1; if (s[m] < d) lo = m + 1; else hi = m; }
+      const a = pts[lo - 1], b = pts[lo], k = clamp((d - s[lo - 1]) / (s[lo] - s[lo - 1] || 1), 0, 1), dx = b[0] - a[0], dz = b[2] - a[2], l = hypot(dx, dz) || 1;
+      o.x = mix(a[0], b[0], k); o.y = mix(a[1], b[1], k); o.z = mix(a[2], b[2], k); o.fx = dx / l; o.fz = dz / l; return o; };
+    const rp = { x: 0, y: 0, z: 0, fx: 0, fz: 0, vy: 0 }, rq = { ...rp }, ra = { ...rp }, rb = { ...rp };
+    // the seat under the rope at distance d. Direction is taken over 3 m of rope so the rider does not twitch where two towers stand close together
+    const seatAt = (L, d, q) => { ropeAt(L, max(0, d - 1.5), ra); ropeAt(L, min(L.len, d + 1.5), rb); ropeAt(L, d, q); const l = hypot(rb.x - ra.x, rb.z - ra.z) || 1; q.fx = (rb.x - ra.x) / l; q.fz = (rb.z - ra.z) / l; q.x -= q.fz * L.out; q.z += q.fx * L.out; q.vy = q.y + T.seat - T.seatY; return q; }; // vy: the ground a seated rider seems to stand on
+    const lifts = models.chairPaths.map((cp) => {
+      const pts = cp.up, s = [0]; for (let i = 1; i < pts.length; i++) s.push(s[i - 1] + hypot(pts[i][0] - pts[i - 1][0], pts[i][1] - pts[i - 1][1], pts[i][2] - pts[i - 1][2]));
+      const len = s[s.length - 1], top = pts[pts.length - 1];
+      const w = chairs.reduce((m, l) => { const d = (q) => min(...[q.pts[0], q.pts[q.pts.length - 1]].map((e) => hypot(e[0] - top[0], e[1] - top[2]))) + min(...[q.pts[0], q.pts[q.pts.length - 1]].map((e) => hypot(e[0] - pts[0][0], e[1] - pts[0][2]))); return d(l) < d(m) ? l : m; });
+      const line = w.pts.map((q) => q.slice()); if (hAt(...line[0]) > hAt(...line[line.length - 1])) line.reverse();
+      const n = line.length, d0 = unit(line[0], line[1]), d1 = unit(line[n - 2], line[n - 1]);
+      for (let i = 1; i < n - 1; i++) posts.push([line[i][0], line[i][1], 0.55]);
+      posts.push([...line[0], 0.45], [line[0][0] + d0[0] * 4.2, line[0][1] + d0[1] * 4.2, 0.4], [...line[n - 1], 0.45], [line[n - 1][0] - d1[0] * 4.2, line[n - 1][1] - d1[1] * 4.2, 0.4]);
+      const towers = line.slice(1, -1).map((q) => { let m = 1e9, at = 0; for (let i = 0; i < pts.length; i++) { const d = hypot(pts[i][0] - q[0], pts[i][2] - q[1]); if (d < m) { m = d; at = s[i]; } } return at; });
+      const L = { name: w.name, seats: cp.seats, pts, s, len, gap: len / max(1, floor(len / (cp.spacing || 16))), v: cp.speed || 2.3, line, d0, d1, towers, out: ((cp.seats - 1) / 2) * 0.5 };
+      L.arc0 = s[6]; L.arc1 = s[s.length - 7]; L.load = L.arc0 + 0.9; L.off = L.arc1 - 1;
+      seatAt(L, L.load, rp); L.lx = rp.x; L.lz = rp.z; L.yaw0 = atan2(d0[0], -d0[1]);
+      L.zone = L.off; while (L.zone > L.off - 12) { ropeAt(L, L.zone - 0.5, rp); if (rp.y - surf(rp.x, rp.z).y > 4.6) break; L.zone -= 0.5; }
+      return L;
+    });
+    // the little operator huts are placed while the models are built: find them by their corner vertices
+    {
+      const cand = []; for (const L of lifts) for (const e of [0, 1]) { const c = e ? L.line[L.line.length - 1] : L.line[0], d = e ? L.d1 : L.d0, q = right2(d), sg = e ? 1 : -1;
+        for (const [w, u] of [[-5.6, -3], [5.6, -3], [-5.6, 4], [5.6, 4], [-7, -8], [7, -8]]) { const x = c[0] + d[0] * u * sg + q[0] * w, z = c[1] + d[1] * u * sg + q[1] * w; cand.push({ hit: 0, x, z, p: [[-1.2, -1], [1.2, -1], [1.2, 1], [-1.2, 1]].map(([a, b]) => [x + d[0] * a + q[0] * b, z + d[1] * a + q[1] * b]) }); } }
+      const m = models.mesh.pos; for (let i = 0; i < m.length; i += 3) for (const c of cand) if (abs(m[i] - c.x) < 1.8 && abs(m[i + 2] - c.z) < 1.8) c.p.forEach((q, k) => { if (abs(m[i] - q[0]) < 0.02 && abs(m[i + 2] - q[1]) < 0.02) c.hit |= 1 << k; });
+      for (const c of cand) if (c.hit === 15) addPoly(c.p);
+    }
+
+    // clearance to the nearest solid thing, up to `far`
+    function clearance(x, z, far) {
+      let m = far; const a = floor(clamp(x - far, 0, S - 1) / CELL), b = floor(clamp(x + far, 0, S - 1) / CELL), c = floor(clamp(z - far, 0, S - 1) / CELL), d = floor(clamp(z + far, 0, S - 1) / CELL);
+      for (let j = c; j <= d; j++) for (let i = a; i <= b; i++) for (let k = head[j * NC + i]; k >= 0; k = next[k]) m = min(m, hypot(tr[k * 5] - x, tr[k * 5 + 2] - z) - trunk(k));
+      for (const p of posts) m = min(m, hypot(p[0] - x, p[1] - z) - p[2]);
+      for (const p of polys) if (x > p.x0 - far && x < p.x1 + far && z > p.z0 - far && z < p.z1 + far) m = min(m, inPoly(x, z, p.p) ? 0 : nearest(x, z, p.p, true));
+      return max(0, m);
+    }
+    function trunk(k) { return 0.18 + tr[k * 5 + 3] * 0.007; }
+    const snowy = (x, z) => { const c = clsAt(x, z); return c === 0 || c === 5; };
+
+    // unload track of each lift: along the rope, straight past the wheel, then a gentle bend toward open snow
+    for (const L of lifts) {
+      const make = (bend, straight) => { const P = []; let x, z, h = atan2(L.d1[0], -L.d1[1]); const h0 = h, end = L.arc1 + straight + 7.5;
+        for (let u = L.zone; u <= end + 0.05; u += 0.1) { if (u <= L.arc1) { seatAt(L, u, rp); const f = smooth(L.arc1, L.arc1 - 3, u); ropeAt(L, u, rq); x = mix(rq.x - L.d1[1] * L.out, rp.x, f); z = mix(rq.z + L.d1[0] * L.out, rp.z, f); P.push([x, z, near(h0, mix(h0, near(h0, atan2(rp.fx, -rp.fz)), f))]); } else { h = h0 + bend * smooth(L.arc1 + straight, end, u); x += sin(h) * 0.1; z -= cos(h) * 0.1; P.push([x, z, h]); } }
+        return P; };
+      let best = -1e9;
+      for (const straight of [1, 3.5, 6]) for (let k = -8; k <= 8; k++) {
+        const bend = (k * PI) / 12, P = make(bend, straight), [x, z, h] = P[P.length - 1]; let sc = -abs(bend) * 1.5 - straight * 0.15 - (bend < -0.5 && straight < 3 ? 6 : 0), clear = 9;
+        for (let i = Math.round((L.arc1 - L.zone) * 10); i < P.length; i += 4) clear = min(clear, clearance(P[i][0], P[i][1], 2.5)); if (clear < 0.9) sc -= 60;
+        sc += min(clear, 2) * 2; let open = 0; for (let d = 1; d <= 34; d += 1.5) { const ax = x + sin(h) * d, az = z - cos(h) * d; if (clearance(ax, az, 3) < 1.6 || !snowy(ax, az)) break; open = d; }
+        sc += open * 0.35; const ax = x + sin(h) * 14, az = z - cos(h) * 14; sc += clamp((hAt(x, z) - hAt(ax, az)) * 1.2, -4, 3.5); // toward a mild descent
+        for (const t of world.trails) if (nearest(ax, az, t.pts) < 12) { sc += 3; break; }
+        if (sc > best) { best = sc; L.exit = P; L.bend = bend; L.open = open; }
+      }
+    }
+
+    // ---------- state. Everything in `s` is stepped at 120 Hz and interpolated for display from `p`
+    const s = { x: 0, y: 0, z: 0, vx: 0, vy: 0, vz: 0, h: 0, w: 0, edge: 0, edgeV: 0, brake: 0, wedge: 0, tuck: 0, crouch: 0, fall: 0, sit: 0, bar: 0, run: 0, skid: 0, carve: 0, mu: 0.03,
+      cam: 0, camV: 0, bp: 0, bpV: 0, eh: 1.68, ehV: 0, knee: 0, kneeV: 0, roll: 0, rollV: 0, fo: 0, foV: 0, so: 0, soV: 0, fov: 1.13, fovV: 0, bump: 0, bumpV: 0, sway: 0, swayV: 0, tilt: 0, tiltV: 0, rum: 0, amp: 0, u: 0, uv: 0,
+      pole: 0, skate: 0, walk: 0, fx0: 0, fz0: 0, fh0: 0, fl0: 0, fx1: 0, fz1: 0, fh1: 0, fl1: 0 };
+    const KEYS = Object.keys(s), p = { ...s }, o = { ...s }, CYC = ['pole', 'skate', 'walk'];
+    const sync = () => { for (const k of KEYS) p[k] = s[k]; };
+    const spring = (k, target, w) => { const kv = k + 'V', d = s[k] - target, q = (s[kv] + w * d) * DT, e = exp(-w * DT); s[k] = target + (d + q) * e; s[kv] = (s[kv] - w * q) * e; }; // critically damped, exact
+    const ease = (k, target, r) => { s[k] += (target - s[k]) * (1 - exp(-r * DT)); };
+
+    let mode = 'walk', stage = '', skisOn = false, air = false, airT = 0, acc = 0, time = 0, lookY = 0, lookP = 0, idle = 9, held = false, hs = 0, lastSide = 1, fallT = 0, fallSide = 1, stillT = 0, shot = 0;
+    let L = null, slot = 0, rideD = 0, lastD = 0, guide = null, rideT = 0, towerI = 0, offRope = 0, runDrop = 0, trailT = 0, trailI = -1, exitEase = 1, scoop = 0;
+    const swing = [-1, -1], from = [{ x: 0, z: 0, h: 0 }, { x: 0, z: 0, h: 0 }], inp = { fwd: 0, right: 0, jump: false, sprint: false };
+    const foot = () => ({ x: 0, y: 0, z: 0, yaw: 0, pitch: 0, roll: 0, down: true });
+    const skier = { active: false, mode, eye: { x: 0, y: 0, z: 0, yaw: 0, pitch: 0, roll: 0, fov: T.fov }, timeScale: 1,
+      pose: { skisOn: false, speed: 0, heading: 0, edge: 0, carve: 0, skid: 0, brake: 0, wedge: 0, tuck: 0, crouch: 0, air: false, airTime: 0, pole: 0, skate: 0, walk: 0, run: 0, bar: 0, sit: 0, fall: 0, lean: 0, bump: 0 },
+      feet: [foot(), foot()], spray: { amount: 0, side: 0, x: 0, y: 0, z: 0, vx: 0, vy: 0, vz: 0 }, prompt: null, liftInfo: null,
+      stats: { speed: 0, topSpeed: 0, vertical: 0, runs: 0, trail: '', airBest: 0 }, events: [], tuning: T, lifts, begin, step, end() { skier.active = false; skier.timeScale = 1; } };
+    const emit = (type, force) => { if (skier.events.length > 63) skier.events.shift(); skier.events.push({ type, force: clamp(force, 0, 1) }); };
+    // small leftovers when a mode hands over to another: shown as an offset that melts away
+    const melt = { t: 1, eye: [0, 0, 0, 0, 0, 0], feet: [[0, 0, 0, 0, 0, 0], [0, 0, 0, 0, 0, 0]], want: false };
+
+    const kick = (v) => { s.kneeV -= v; };
+    const speed = () => hypot(s.vx, s.vz);
+    function setMode(m) {
+      if (m === mode) return;
+      if (m === 'walk') { s.cam += lookY; p.cam += lookY; lookY = 0; s.camV = p.camV = 0; swing[0] = swing[1] = -1; }
+      if (mode === 'walk') { lookY = 0; }
+      mode = m; melt.want = true;
+    }
+    function setSkis(on) { if (skisOn === on) return; skisOn = on; emit(on ? 'skisOn' : 'skisOff', 0.6); kick(0.7); melt.want = true;
+      if (!on) for (let i = 0; i < 2; i++) { const q = skier.feet[i]; s['fx' + i] = q.x; s['fz' + i] = q.z; s['fh' + i] = near(s.h, q.yaw); s['fl' + i] = 0; for (const k of ['fx', 'fz', 'fh', 'fl']) p[k + i] = s[k + i]; } }
+
+    function place(x, z, yaw, m, skis) { // put the player down somewhere with everything at rest
+      const vel = KEYS.filter((k) => k.endsWith('V')); for (const k of vel) s[k] = 0;
+      Object.assign(s, { x, z, y: surf(x, z).y, vx: 0, vy: 0, vz: 0, h: yaw, w: 0, edge: 0, brake: 0, wedge: 0, tuck: 0, crouch: 0, fall: 0, sit: 0, bar: 0, run: 0, skid: 0, carve: 0, cam: yaw, bp: 0, eh: skis ? T.eyeSki + 0.12 : T.eyeWalk, knee: 0, roll: 0, fo: 0.06, so: 0, fov: T.fov, bump: 0, sway: 0, tilt: 0, rum: 0, amp: 0, u: 0, uv: 0, mu: T.muSnow, pole: 0, skate: 0, walk: 0 });
+      for (let i = 0; i < 2; i++) { s['fx' + i] = x + cos(yaw) * (i * 2 - 1) * 0.13; s['fz' + i] = z + sin(yaw) * (i * 2 - 1) * 0.13; s['fh' + i] = yaw; s['fl' + i] = 0; swing[i] = -1; }
+      mode = m; skisOn = skis; air = false; airT = 0; L = null; stage = ''; guide = null; lookY = 0; lookP = 0; hs = 0; lastSide = fallSide = 1; shot = stillT = fallT = 0; held = false; runDrop = 0; melt.t = 1; melt.want = false; fresh = true; skier.timeScale = 1; sync(); acc = 0;
+    }
+    function safeSnow(x, z) { // nearest open snow with room around it
+      let best = null, bs = 1e9; x = clamp(x, 20, S - 20); z = clamp(z, 20, S - 20);
+      for (let r = 0; r < 400 && !(best && r > bs); r += r < 12 ? 1 : 4) for (let a = 0, n = max(1, Math.round((TAU * r) / 3)); a < n; a++) { const q = (a / n) * TAU, X = x + sin(q) * r, Z = z - cos(q) * r; if (X < 15 || Z < 15 || X > S - 16 || Z > S - 16 || !snowy(X, Z)) continue; const g = surf(X, Z), sl = hypot(g.gx, g.gz); if (sl > 0.5 || clearance(X, Z, 2.5) < 2.2) continue; const sc = r + sl * 4; if (sc < bs) { bs = sc; best = [X, Z]; } }
+      return best || [x, z];
+    }
+    const across = (x, z, h) => { const g = surf(x, z); if (hypot(g.gx, g.gz) < 0.05) return h; const a = atan2(-g.gz, -g.gx), b = a + PI, open = (q) => { let d = 1; while (d < 12 && clearance(x + sin(q) * d, z - cos(q) * d, 1) > 0.8) d++; return d; }; // level line, on the side with more room
+      const oa = open(a), ob = open(b); return near(h, abs(oa - ob) > 3 ? (oa > ob ? a : b) : abs(wrap(a - h)) < abs(wrap(b - h)) ? a : b); };
+
+    function begin(at) {
+      const W = lifts.find((l) => l.name === 'Wardance Triple') || lifts[0];
+      let x, z, yaw;
+      if (at) { x = clamp(num(at.x), 12, S - 13); z = clamp(num(at.z), 12, S - 13); yaw = num(at.yaw); for (let i = 0; i < 40 && clearance(x, z, 1) < 0.5; i++) push(x, z, 0.6) && ((x = hit.x), (z = hit.z)); }
+      else { const r = right2(W.d0), b = W.line[0]; let bs = 1e9; // behind the loading line, between the lodge and the lift, near the ideal spot
+        const ix = b[0] - W.d0[0] * 15 + r[0] * 3.4, iz = b[1] - W.d0[1] * 15 + r[1] * 3.4;
+        for (let i = -8; i <= 8; i++) for (let j = -8; j <= 8; j++) { const X = ix + i, Z = iz + j, sc = hypot(i, j) + (snowy(X, Z) ? 0 : 12) + (clearance(X, Z, 2) < 1.8 ? 30 : 0); if (sc < bs) { bs = sc; x = X; z = Z; } }
+        ropeAt(W, W.load + 12, rp); yaw = atan2(rp.x - x, -(rp.z - z)); }
+      place(x, z, yaw, 'walk', false); s.bp = p.bp = 0.03; skier.active = true; skier.events.length = 0; time = 0;
+      Object.assign(skier.stats, { speed: 0, topSpeed: 0, vertical: 0, runs: 0, trail: '', airBest: 0 }); trailI = -1; findTrail(); output(1, 0);
+      return skier;
+    }
+
+    // ---------- collisions: push the point out and report the surface normal
+    const hit = { x: 0, z: 0, nx: 0, nz: 0, n: 0 };
+    function push(x, z, r) {
+      hit.n = 0; hit.nx = hit.nz = 0;
+      for (let it = 0; it < 3; it++) { let any = false;
+        const circle = (cx, cz, cr) => { const dx = x - cx, dz = z - cz, d = hypot(dx, dz), R = cr + r; if (d >= R) return; const ux = d > 1e-6 ? dx / d : 1, uz = d > 1e-6 ? dz / d : 0; x = cx + ux * R; z = cz + uz * R; hit.nx += ux; hit.nz += uz; hit.n++; any = true; };
+        const a = floor(clamp(x - 0.9, 0, S - 1) / CELL), b = floor(clamp(x + 0.9, 0, S - 1) / CELL), c = floor(clamp(z - 0.9, 0, S - 1) / CELL), d = floor(clamp(z + 0.9, 0, S - 1) / CELL);
+        for (let j = c; j <= d; j++) for (let i = a; i <= b; i++) for (let k = head[j * NC + i]; k >= 0; k = next[k]) circle(tr[k * 5], tr[k * 5 + 2], trunk(k));
+        for (const q of posts) if (abs(q[0] - x) < 1.6 && abs(q[1] - z) < 1.6) circle(q[0], q[1], q[2]);
+        for (const q of polys) { if (x < q.x0 || x > q.x1 || z < q.z0 || z > q.z1) continue; const inside = inPoly(x, z, q.p), dd = nearest(x, z, q.p, true); if (!inside && dd >= r) continue;
+          let ux = x - np[0], uz = z - np[1]; const l = hypot(ux, uz) || 1e-6; ux /= l; uz /= l; if (inside) { ux = -ux; uz = -uz; } x = np[0] + ux * (r + 0.001); z = np[1] + uz * (r + 0.001); hit.nx += ux; hit.nz += uz; hit.n++; any = true; }
+        if (!any) break; }
+      hit.x = x; hit.z = z; const l = hypot(hit.nx, hit.nz); if (l > 1e-6) { hit.nx /= l; hit.nz /= l; }
+      return hit.n > 0;
+    }
+    function collide(r) { // returns the speed of the blow
+      let blow = 0;
+      if (push(s.x, s.z, r)) { s.x = hit.x; s.z = hit.z; const vn = s.vx * hit.nx + s.vz * hit.nz; if (vn < 0) { blow = -vn; s.vx -= vn * hit.nx; s.vz -= vn * hit.nz; } }
+      const E = 14; // soft edge of the world
+      for (const [k, v] of [['x', 'vx'], ['z', 'vz']]) { const lo = E - s[k], hi = s[k] - (S - 1 - E); if (lo > 0) s[v] += (lo * 6 - min(0, s[v]) * 4) * DT; if (hi > 0) s[v] -= (hi * 6 + max(0, s[v]) * 4) * DT; if (s[k] < 6 || s[k] > S - 7) { s[k] = clamp(s[k], 6, S - 7); s[v] = 0; } }
+      return blow;
+    }
+
+    // ---------- up and down: follow the snow, leave it over rolls, land again
+    function vertical(stick, reach) {
+      const g = surf(s.x, s.z), vyS = g.gx * s.vx + g.gz * s.vz, was = air; let blow = 0;
+      if (skisOn && !air) s.kneeV -= clamp(vyS - s.vy, -0.12, 0.12) * 0.55; // legs give in the dips and float over the rolls
+      s.vy -= G * (air ? 1 : stick) * DT; s.y += s.vy * DT;
+      if (s.y <= g.y) { blow = max(0, vyS - s.vy); s.y = g.y; s.vy = vyS; air = false; } else if (s.y - g.y > reach) air = true;
+      if (air) { airT += DT; }
+      else if (was) { emit('land', blow / 6); kick(min(3.6, blow * 0.75)); if (skisOn && airT > skier.stats.airBest) skier.stats.airBest = airT; if (skisOn) { const k = 1 - min(0.12, blow * 0.015); s.vx *= k; s.vz *= k; } }
+      if (!air && !was) airT = 0;
+      return blow;
+    }
+    const surfaceFriction = (x, z) => { const c = clsAt(x, z); return c === 5 ? T.muGroomed : c === 0 ? T.muSnow : c === 1 ? T.muWoods : c === 4 ? T.muIce : T.muPaved; };
+
+    // ---------- on foot
+    function walkStep() {
+      const yaw = s.cam, f = inp.fwd, r = inp.right, l = max(1, hypot(f, r)), fast = inp.sprint;
+      let wx = (sin(yaw) * f + cos(yaw) * r) / l, wz = (-cos(yaw) * f + sin(yaw) * r) / l;
+      const g = surf(s.x, s.z), want = hypot(wx, wz), climb = want > 0.01 ? (g.gx * wx + g.gz * wz) / want : 0, sp = (fast ? T.run : T.walk) * clamp(1 - max(0, climb) * 1.5 - max(0, -climb) * 0.4, 0.4, 1) * (f < 0 ? 0.75 : 1);
+      if (!air) { const k = 1 - exp(-(want > 0.01 ? 8 : 11) * DT); s.vx += (wx * sp - s.vx) * k; s.vz += (wz * sp - s.vz) * k; if (want < 0.01 && speed() < 0.02) s.vx = s.vz = 0; }
+      if (inp.jump && !held && !air) { s.vy = max(0, s.vy) + 2.7; air = true; airT = 0; s.y += 0.001; emit('jump', 0.3); }
+      held = inp.jump;
+      s.x += s.vx * DT; s.z += s.vz * DT; collide(0.35); vertical(3, 0.3);
+      const v = speed();
+      // body turns toward where you look when you move, or when you look far round
+      const d = wrap(yaw - s.h); s.h = near(s.h, s.h); if (v > 0.2) s.h += d * (1 - exp(-9 * DT)); else if (abs(d) > 0.7) s.h += (d - sign(d) * 0.7) * (1 - exp(-7 * DT));
+      ease('run', clamp((v - 1.7) / 1.6, 0, 1), 6); ease('amp', air ? 0 : clamp(v / 1.4, 0, 1), 7);
+      // feet: planted on the ground through each stance, swung to where the body is going to be
+      const cycle = 0.9 + 0.42 * v, period = cycle / max(v, 0.3), old = s.walk;
+      if (v > 0.25 && !air) s.walk = (s.walk + (v / cycle) * DT) % 1;
+      for (let i = 0; i < 2; i++) { const side = i * 2 - 1, k = i ? '1' : '0', rx = s.x + cos(s.h) * side * 0.12, rz = s.z + sin(s.h) * side * 0.12;
+        const lift = () => { swing[i] = 0; from[i].x = s['fx' + k]; from[i].z = s['fz' + k]; from[i].h = s['fh' + k]; };
+        if (air) { const e = 1 - exp(-18 * DT); s['fx' + k] += (rx - s['fx' + k]) * e; s['fz' + k] += (rz - s['fz' + k]) * e; swing[i] = -1; ease('fl' + k, 0.05, 10); continue; }
+        if (v > 0.25) { const start = i * 0.5; if (swing[i] < 0 && ((old <= start && s.walk > start) || (start === 0 && s.walk < old)) ) lift(); }
+        else if (swing[i] < 0 && swing[1 - i] < 0 && (hypot(rx - s['fx' + k], rz - s['fz' + k]) > 0.16 || abs(wrap(s.h - s['fh' + k])) > 0.45)) lift();
+        if (hypot(rx - s['fx' + k], rz - s['fz' + k]) > 1.3 && swing[i] < 0) lift(); // fell behind
+        if (swing[i] >= 0) { swing[i] += DT / (v > 0.25 ? min(0.5, period * 0.42) : 0.3); const q = min(1, swing[i]), e = q * q * (3 - 2 * q), lead = v > 0.25 ? min(period * 0.27, 0.34) : 0, tx = rx + s.vx * lead, tz = rz + s.vz * lead;
+          s['fx' + k] = mix(from[i].x, tx, e); s['fz' + k] = mix(from[i].z, tz, e); s['fh' + k] = from[i].h + wrap(s.h - from[i].h) * e; s['fl' + k] = sin(PI * q) * (0.09 + 0.1 * s.run);
+          if (q >= 1) { swing[i] = -1; s['fl' + k] = 0; emit('step', 0.35 + 0.5 * s.run); kick(0.05 + 0.1 * s.run); } }
+        else ease('fl' + k, 0, 30); }
+      ease('edge', 0, 10); s.edgeV = 0; ease('tuck', 0, 6); ease('brake', 0, 8); ease('wedge', 0, 8); ease('crouch', 0, 8); ease('skid', 0, 8); ease('carve', 0, 8); s.pole = s.skate = 0; s.w = 0;
+      spring('eh', T.eyeWalk, 7); spring('fo', 0.07, 8); spring('so', 0, 8); spring('roll', 0, 8);
+      const gs = surf(s.x, s.z); spring('bp', clamp((gs.gx * sin(yaw) - gs.gz * cos(yaw)) * 0.3, -0.2, 0.2), 3); spring('fov', T.fov + 0.04 * s.run, 5);
+    }
+
+    // ---------- on skis
+    function skiStep() {
+      const g = surf(s.x, s.z), gx = g.gx, gz = g.gz, D = 1 + gx * gx + gz * gz, st = inp.right, on = !air;
+      let v = speed(); const dir = v > 0.05 ? near(s.h, atan2(s.vx, -s.vz)) : s.h; let slip = v > 0.6 ? s.h - dir : 0;
+      const back = sin(s.h) * s.vx - cos(s.h) * s.vz < -0.05;
+      // how the legs are set
+      const braking = inp.fwd < -0.2;
+      if (braking && !hs && v > T.hockeyFrom && !back) { const fall = near(dir, atan2(-gx, gz)), lean = abs(st) > 0.2 ? st : abs(slip) > 0.12 ? slip : abs(s.edge) > 0.15 ? s.edge : hypot(gx, gz) > 0.06 && abs(dir - fall) > 0.12 && abs(dir - fall) < 2 ? dir - fall : lastSide; hs = lastSide = sign(lean) || 1; }
+      if (hs && (!braking || v < 0.5)) hs = 0;
+      ease('brake', hs ? 1 : 0, hs ? 9 : 6); ease('wedge', braking && !hs && on ? 1 : 0, 7);
+      ease('tuck', inp.fwd > 0 && !hs ? inp.fwd * smooth(4.6, 7.5, v) * (1 - 0.35 * abs(s.edge)) : 0, inp.fwd > 0 ? 3.2 : 5);
+      const e = s.edge; spring('edge', hs ? hs * 0.85 : st, abs(st) > abs(e) && st * e >= 0 ? T.edgeIn : T.edgeOut);
+      // a pole touch as the skis roll from one side to the other
+      if (e * s.edge < 0 && abs(s.edgeV) > 1.5 && v > 4 && on && !hs && !shot) { shot = 1; s.pole = 0.001; emit('pole', 0.3); }
+      ease('mu', surfaceFriction(s.x, s.z), 6); const ice = clsAt(s.x, s.z) === 4 ? 0.4 : 1;
+
+      // turning: the edged ski bends into an arc; when the snow cannot hold it, the tails wash out
+      const E = s.edge * (0.72 + 0.28 * abs(s.edge)), fwdV = sin(s.h) * s.vx - cos(s.h) * s.vz;
+      let want;
+      if (air) want = s.w * 0.4 + st * 1.1;
+      else if (hs) want = clamp((hs * 1.36 - slip) * 6.5, -4.6, 4.6);
+      else { const R = (T.radius + T.radiusV * v) * (1 + 0.35 * s.tuck) * (1 - 0.3 * s.wedge); want = (E * fwdV) / R + E * 1.7 * clamp(1 - v / 4.5, 0, 1) - 1.6 * clamp(slip, -1.2, 1.2) * smooth(1, 4, v); }
+      s.w += (want - s.w) * (1 - exp(-(air ? 3 : 20) * DT)); s.h += s.w * DT;
+
+      if (on) {
+        s.vx -= ((G * gx) / D) * DT; s.vz -= ((G * gz) / D) * DT;
+        const fx = sin(s.h), fz = -cos(s.h), rx = cos(s.h), rz = sin(s.h); let vf = s.vx * fx + s.vz * fz, vr = s.vx * rx + s.vz * rz;
+        // sideways hold
+        const base = hs ? T.gripStop : mix(T.grip, T.gripEdge, abs(s.edge)), hold = base * ice * (abs(vr) > 1.6 && !hs ? 0.85 : 1); const cut = clamp(vr, -hold * DT, hold * DT); vr -= cut;
+        ease('skid', smooth(0.25, 4.5, abs(vr)), 14); ease('carve', abs(s.edge) * smooth(3, 8, v) * (1 - smooth(0.3, 2.5, abs(vr))), 9);
+        // skating and poling
+        let push = 0; const down0 = (-(gx * fx + gz * fz) * G) / D, go = inp.fwd > 0 && v < T.skateTop && !hs;
+        if (go) { const flat = v > 1.3 ? 'skate' : 'pole', other = flat === 'skate' ? 'pole' : 'skate', was = s[flat]; s[flat] = (was + DT * (flat === 'skate' ? 0.95 : 1.25)) % 1; if (s[flat] < was || was === 0 || (flat === 'skate' && was < 0.5 && s[flat] >= 0.5)) emit(flat, 0.5); s[other] = 0; shot = 0;
+          const c = s[flat]; push = T.skate * inp.fwd * clamp((T.skateTop - v) / 1.4, 0, 1) * (flat === 'skate' ? 0.55 + 0.9 * sin(TAU * c) ** 2 : 0.35 + 1.3 * sin(PI * min(1, c * 1.6)) ** 2); push += (s.mu * G + max(0, -down0)) * inp.fwd * clamp((1.2 - v) / 0.5, 0, 1); vf += push * DT; } // a slow shuffle works anywhere, even uphill or on tarmac
+        else for (const k of CYC) if (k !== 'walk' && s[k] > 0) { s[k] += DT * (shot && k === 'pole' ? 2 : 1.4); if (s[k] >= 1) { s[k] = 0; if (k === 'pole') shot = 0; } }
+        // glide friction, drag, wedge; edges stop you from running backwards
+        const k = mix(T.drag, T.dragTuck, max(s.tuck, s.crouch * 0.4)); let dec = s.mu * G + k * v * v + T.dragEdge * abs(E) * smooth(1, 6, v) + s.wedge * T.wedge * smooth(0, 1, v + 0.4) * ice;
+        if (!go && v < 1.6 && down0 > 0) dec += down0 * 0.4 * (1 - v / 1.6); // creep away gently
+        if (vf < 0) dec += 6.5; const df = min(abs(vf), dec * DT); vf -= sign(vf) * df;
+        s.vx = fx * vf + rx * vr; s.vz = fz * vf + rz * vr;
+      } else { const k = exp(-T.dragTuck * v * DT); s.vx *= k; s.vz *= k; ease('skid', 0, 8); ease('carve', 0, 8); }
+
+      // crouch and pop
+      ease('crouch', inp.jump ? 1 : 0, inp.jump ? 7 : 12);
+      if (held && !inp.jump && on) { const c = s.crouch; s.vy += 1.5 + 1.9 * c; s.y += 0.002; air = true; airT = 0; emit('jump', 0.35 + 0.5 * c); s.kneeV += 1.2 + c; }
+      held = inp.jump;
+
+      const ox = s.vx, oz = s.vz; s.x += s.vx * DT; s.z += s.vz * DT; const y0 = s.y, blow = collide(0.4);
+      if (blow > T.crash) return tumble(blow, ox, oz); if (blow > 1.2) { emit('crash', blow / 14); kick(blow * 0.15); s.vx *= 0.9; s.vz *= 0.9; }
+      if (hit.n && v < 4) { const ta = atan2(hit.nz, hit.nx), a = near(s.h, ta), b = near(s.h, ta + PI), c = abs(a - s.h) < abs(b - s.h) ? a : b; s.h += clamp(c - s.h, -1, 1) * (1 - exp(-3 * DT)); } // leaning on something: the tips turn to slide past it
+      vertical(T.stick, 0.06);
+      const dy = y0 - s.y; if (dy > 0) { skier.stats.vertical += dy; runDrop += dy; }
+      v = speed(); const v3 = hypot(v, s.vy); if (v3 > skier.stats.topSpeed) skier.stats.topSpeed = v3;
+      if (runDrop > 30 && s.y < 70 && v < 3) { skier.stats.runs++; runDrop = 0; }
+      stillT = v < 0.3 ? stillT + DT : 0;
+
+      // the view: rides with the direction of travel, looks a little into the turn, never whips round
+      const vd = v > 0.05 && !back ? near(s.h, atan2(s.vx, -s.vz)) : s.h; slip = s.h - vd; const mv = back ? 0 : smooth(0.8, 3, v);
+      const aim = mix(s.h, vd + 0.3 * clamp(slip, -1.4, 1.4), mv) + (s.edge * 0.1 * smooth(3, 9, v) + (hs || air ? 0 : clamp(s.w, -1.2, 1.2) * 0.2)) * mv, gate = max(clamp(v / 2.5, 0, 1), min(1, abs(st)), max(0, inp.fwd)), t = near(s.cam, aim);
+      spring('cam', s.cam + (t - s.cam) * gate, 8.5);
+      const cx = sin(s.cam), cz = -cos(s.cam), gg = surf(s.x, s.z), along = gg.gx * cx + gg.gz * cz;
+      spring('bp', (air ? s.vy / max(6, v) * 0.35 : clamp(atan(along) * 0.6, -0.35, 0.3)) - 0.05 - 0.03 * s.brake, air ? 2.5 : 5);
+      const lat = air ? 0 : clamp((s.w * v) / 9.5, -1.15, 1.15) * (hs ? 0.35 : 1), slope = clamp(-(gg.gx * cos(s.cam) + gg.gz * sin(s.cam)), -0.4, 0.4); // carving force; the hill falling to one side
+      spring('roll', 0.17 * sin(clamp(lat * 1.3, -PI / 2, PI / 2)) + slope * 0.06 - (hs ? hs * 0.05 * smooth(2, 8, v) : 0), 8); spring('so', lat * 0.16, 7);
+      spring('eh', mix(T.eyeSki + 0.13 * (1 - smooth(0.5, 5, v)), T.eyeTuck, s.tuck) - 0.34 * s.crouch * (1 - 0.6 * s.tuck) - 0.1 * s.brake - 0.06 * s.wedge - 0.09 * abs(s.edge) * smooth(3, 9, v) + (air ? 0.05 : 0), 7.5);
+      spring('fo', 0.1 + 0.32 * s.tuck + 0.12 * s.crouch - 0.05 * s.brake, 7); spring('fov', T.fov + (T.fovFast - T.fov) * smooth(5, 19, v), 3);
+      ease('run', 0, 8); ease('amp', 0, 8);
+    }
+
+    // ---------- falls
+    function tumble(blow, ox, oz) {
+      emit('crash', blow / 15); emit('fall', blow / 15); setMode('fall'); fallT = 0; fallSide = sign(ox * hit.nz - oz * hit.nx) || 1; hs = 0; air = false; s.vx = s.vx * 0.45 + hit.nx * blow * 0.22; s.vz = s.vz * 0.45 + hit.nz * blow * 0.22; kick(1.5); held = false;
+    }
+    function fallStep() {
+      fallT += DT; const v = speed(), g = surf(s.x, s.z); s.vx -= G * g.gx * DT; s.vz -= G * g.gz * DT; const k = max(0, 1 - (5.5 * DT) / max(v, 1e-3)); s.vx *= k; s.vz *= k; s.x += s.vx * DT; s.z += s.vz * DT; collide(0.45); vertical(1.5, 0.15);
+      ease('fall', 1, 6); for (const q of ['tuck', 'crouch', 'brake', 'wedge', 'carve']) ease(q, 0, 8); ease('edge', 0, 8); s.edgeV = 0; s.pole = s.skate = 0; ease('skid', v > 0.5 ? 0.7 : 0, 8); s.w *= exp(-3 * DT); s.h += (s.w + fallSide * 1.6 * exp(-2.2 * fallT)) * DT;
+      const a = exp(-2.3 * fallT); spring('eh', 0.55, 7); spring('fo', 0.25, 6); spring('so', fallSide * 0.2, 6); spring('roll', fallSide * (0.95 + 0.55 * a * sin(9 * fallT)), 7); spring('bp', -0.12 - 0.5 * a * sin(7 * fallT + 0.5), 7); spring('cam', near(s.cam, s.h), 3); spring('fov', T.fov, 4);
+      if (fallT > 3.4 && speed() < 0.6) standUp();
+    }
+    function standUp() { setMode('ski'); s.vx = s.vz = 0; s.w = 0; s.h = across(s.x, s.z, s.h); sync(); stillT = 0; }
+
+    // ---------- the lift
+    function nearLift() { let b = null, m = T.reach; for (const l of lifts) { const d = hypot(s.x - l.lx, s.z - l.lz); if (d < m) { m = d; b = l; } } return b; }
+    function startLift(l) {
+      L = l; const on = skisOn; setMode('lift'); if (!on) setSkis(true); stage = 'guide'; hs = 0; const d = hypot(s.x - l.lx, s.z - l.lz), t = clamp(0.8 + d / 3.6, 1, 3.2);
+      guide = { x: s.x, z: s.z, vx: s.vx * t, vz: s.vz * t, h: s.h, y: s.y, k: 0, T: t }; scoop = 0; exitEase = 1; rideT = 0; air = false; held = false; guide.b = 0;
+      for (let j = 0; j < 27; j++) { const b = (j & 1 ? -1 : 1) * ((j + 1) >> 1) * 0.4; let c = 9; for (let k = 0.08; k < 0.99; k += 0.04) { guidePos(k, b); c = min(c, clearance(gp.x, gp.z, 1)); } if (c > 0.5) { guide.b = b; break; } } // bow round the lift mast if it is in the way
+      if (runDrop > 30) skier.stats.runs++; runDrop = 0;
+    }
+    const gp = { x: 0, z: 0 };
+    function guidePos(k, b) { const k2 = k * k, k3 = k2 * k, a = 2 * k3 - 3 * k2 + 1, v = k3 - 2 * k2 + k, dx = L.lx - guide.x, dz = L.lz - guide.z, l = hypot(dx, dz) || 1, w = b * sin(PI * k) ** 2; gp.x = a * guide.x + v * guide.vx + (1 - a) * L.lx - (dz / l) * w; gp.z = a * guide.z + v * guide.vz + (1 - a) * L.lz + (dx / l) * w; }
+    const chairD = (t) => t * L.v - slot * L.gap;
+    const A = 0.5; // the seat scoops you up over 2A metres of chair travel
+    function liftFrame(dt, t) { // exact placement for this frame; the springs run in liftStep
+      if (stage === 'guide') return;
+      const base = surf(L.lx, L.lz).y;
+      if (stage === 'wait') { if (slot === null) slot = floor((t * L.v - (L.load - A - 0.8)) / L.gap) + 1; const d = chairD(t); if (d > L.load + 4 || d < L.load - L.gap - 6) { slot = floor((t * L.v - (L.load - A - 0.8)) / L.gap) + 1; } rideD = lastD = chairD(t);
+        if (rideD < L.load - A) { s.x = L.lx; s.z = L.lz; s.y = base; return; }
+        stage = 'ride'; emit('load', 0.8); kick(1.1); s.swayV -= 0.13; rideT = 0; towerI = 0; while (towerI < L.towers.length && L.towers[towerI] < rideD) towerI++; }
+      if (stage === 'ride') {
+        let d = chairD(t); if (abs(d - lastD) > 6) { slot += Math.round((d - lastD) / L.gap); d = chairD(t); } // the clock was reset
+        lastD = d; rideD = clamp(d, 0, L.len); rideT += dt; const k = rideD - (L.load - A), at = k < 2 * A ? L.load + (k * k) / (4 * A) : rideD; // eased up to chair speed
+        seatAt(L, at, rp); scoop = smooth(0, 1.6, k); s.x = rp.x; s.z = rp.z; s.y = mix(surf(rp.x, rp.z).y, rp.vy, scoop); s.h = near(s.h, atan2(rp.fx, -rp.fz));
+        while (towerI < L.towers.length && rideD >= L.towers[towerI]) { towerI++; emit('tower', 0.6); s.rum = 1; s.swayV += 0.05 * (towerI % 2 ? 1 : -1); s.tiltV += 0.03; }
+        if (rideD >= L.off) startUnload(dt);
+      }
+    }
+    function startUnload(dt) { stage = 'unload'; s.u = rideD; s.uv = L.v * clamp(skier.timeScale, 1, 1.6); exitEase = 0; emit('unload', 0.7); kick(-0.5); guide = { drop: s.y - surf(s.x, s.z).y }; for (const k of KEYS) if (k !== 'bar') p[k] = s[k]; }
+    const track = (u) => { const P = L.exit, i = clamp((u - L.zone) * 10, 0, P.length - 1.001), j = floor(i), f = i - j, a = P[j], b = P[j + 1]; return [mix(a[0], b[0], f), mix(a[1], b[1], f), mix(a[2], near(a[2], b[2]), f)]; };
+    function liftStep() {
+      const dir = atan2(L.d0[0], -L.d0[1]); let eye = T.eyeSeat + T.seatY, glance = 0, bp = 0.02;
+      if (stage === 'guide') {
+        guide.k = min(1, guide.k + DT / guide.T); const k = guide.k, x0 = s.x, z0 = s.z; guidePos(k, guide.b); let { x, z } = gp; if (push(x, z, 0.4)) { const f = 1 - smooth(0.85, 1, k); x = mix(x, hit.x, f); z = mix(z, hit.z, f); }
+        s.x = x; s.z = z; s.vx = (x - x0) / DT; s.vz = (z - z0) / DT; const y = surf(x, z).y; s.y = mix(guide.y + (y - surf(guide.x, guide.z).y), y, smooth(0, 0.5, k)); s.h = guide.h + wrap(dir - guide.h) * smooth(0, 1, k); eye = T.eyeSki + 0.1; ease('mu', T.muSnow, 5);
+        if (k >= 1) { stage = 'wait'; slot = null; s.vx = s.vz = 0; }
+      } else if (stage === 'wait') { eye = T.eyeSki + 0.08 - 0.12 * smooth(L.load - 3.2, L.load - A, rideD); const q = L.load - rideD; if (idle > 0.6) glance = -0.75 * smooth(6.5, 4, q) * smooth(1, 2.2, q); }
+      else if (stage === 'ride') { const left = L.off - rideD; ease('sit', 1, 6); ease('bar', rideD > L.load + 9 && left > 16 ? 1 : 0, 2.6); if (left < 5) { ease('sit', 0.85, 4); eye += 0.05; } }
+      else { // unload: stand, let the chair push you off, glide clear
+        exitEase = min(1, exitEase + DT / 0.7); const k = smooth(0, 1, exitEase), len = L.zone + (L.exit.length - 1) / 10; s.uv += (3 - s.uv) * (1 - exp(-2.2 * DT)); s.u = min(len, s.u + s.uv * DT); const [x, z, h] = track(s.u); s.vx = sin(h) * s.uv; s.vz = -cos(h) * s.uv; const g = surf(x, z); s.x = x; s.z = z; s.y = g.y + guide.drop * (1 - k); s.h = near(s.h, h); ease('sit', 0, 7); ease('bar', 0, 6); eye = T.eyeSki + 0.08 * (1 - k); ease('mu', surfaceFriction(x, z), 6);
+        if (s.u >= len - s.uv * DT * 1.01) { s.vy = g.gx * s.vx + g.gz * s.vz; s.w = 0; stillT = 0; stage = ''; L = null; skier.liftInfo = null; mode = 'ski'; melt.want = true; }
+      }
+      for (const q of ['tuck', 'crouch', 'brake', 'wedge', 'skid', 'carve', 'run', 'amp']) ease(q, 0, 6); ease('edge', 0, 8); s.edgeV = 0; s.skate = 0; s.pole = 0;
+      spring('cam', near(s.cam, s.h) + glance, stage === 'wait' ? 4 : 6); spring('eh', eye, stage === 'ride' ? 6 : 7); spring('fo', stage === 'ride' ? 0.03 : 0.1, 6); spring('so', 0, 6); spring('fov', T.fov, 4); spring('bp', bp, 3);
+      const quiet = 0.006 * sin(time * 0.83) + 0.005 * sin(time * 1.31 + 1); spring('roll', stage === 'ride' ? quiet + s.tilt : 0, 7);
+    }
+    function pendulums() { // the hanging chair: slow, lightly damped
+      s.swayV += (-3.6 * s.sway - 0.42 * s.swayV) * DT; s.sway += s.swayV * DT; s.tiltV += (-4.4 * s.tilt - 0.5 * s.tiltV) * DT; s.tilt += s.tiltV * DT; if (mode !== 'lift' || stage !== 'ride') { const k = exp(-5 * DT); s.sway *= k; s.swayV *= k; s.tilt *= k; s.tiltV *= k; }
+      s.rum *= exp(-2.6 * DT);
+      s.kneeV += (-140 * s.knee - 17 * s.kneeV) * DT; s.knee = clamp(s.knee + s.kneeV * DT, -0.42, 0.14); // legs as a spring
+      const b = mode === 'ski' && !air ? clamp((hAt(s.x + sin(s.h) * 0.5, s.z - cos(s.h) * 0.5) + hAt(s.x - sin(s.h) * 0.5, s.z + cos(s.h) * 0.5)) / 2 - surf(s.x, s.z).y, -0.12, 0.12) : 0; spring('bump', b, 22);
+    }
+
+    const segT = world.trails.map((t) => t.pts);
+    function findTrail() { let bi = -1, bd = 18; for (let i = 0; i < segT.length; i++) { const d = nearest(s.x, s.z, segT[i]) - (i === trailI ? 5 : 0); if (d < bd) { bd = d; bi = i; } } trailI = mode === 'lift' ? -1 : bi; skier.stats.trail = trailI < 0 ? '' : world.trails[trailI].name; }
+
+    // ---------- one frame
+    function step(input, dt, t) {
+      if (!skier.active) return; input = input || {}; dt = clamp(num(dt), 0, 0.1); t = num(t);
+      inp.fwd = clamp(num(input.fwd), -1, 1); inp.right = clamp(num(input.right), -1, 1); inp.jump = !!input.jump; inp.sprint = !!input.sprint;
+      const dy = num(input.dyaw), dp = num(input.dpitch); idle = dy || dp ? 0 : idle + dt;
+      if (mode === 'walk') { s.cam += dy; p.cam += dy; } else lookY = clamp(lookY + dy, -2.7, 2.7);
+      lookP = clamp(lookP + dp, -1.45 - s.bp, 1.45 - s.bp);
+      if ((mode === 'ski' && speed() > 1.5) || (mode === 'lift' && stage === 'unload')) { const q = dt * smooth(1.2, 2, idle), k = exp(-3 * q); lookY -= clamp(lookY * (1 - k), -1.7 * q, 1.7 * q); lookP *= k; }
+      // keys
+      if (input.reset) { if (mode === 'fall' && fallT > 0.8 && snowy(s.x, s.z)) standUp(); else { const [x, z] = safeSnow(s.x, s.z); place(x, z, across(x, z, s.cam), 'ski', true); findTrail(); } }
+      if (input.skis && !air) { if (mode === 'walk') { setMode('ski'); s.h = near(s.h, s.cam); p.h = s.h; setSkis(true); stillT = 0; } else if (mode === 'ski' && speed() < 3.5) { setSkis(false); setMode('walk'); } }
+      if (input.use) { if (mode === 'walk' || mode === 'ski') { const l = nearLift(); if (l && !air && speed() < 9) startLift(l); } else if (mode === 'fall' && fallT > 1.6) standUp(); else if (mode === 'lift' && stage === 'ride' && rideD >= L.zone && rideD < L.off) startUnload(dt); }
+
+      acc += dt; let n = 0;
+      if (mode === 'lift') liftFrame(dt, t);
+      while (acc >= DT - 1e-9 && n++ < 14) { acc -= DT; time += DT; sync();
+        if (mode === 'walk') walkStep(); else if (mode === 'ski') skiStep(); else if (mode === 'fall') fallStep(); else liftStep();
+        if (mode !== 'fall') { if (s.fall > 0) ease('fall', 0, 5); if (s.fall < 1e-4) s.fall = 0; }
+        if (mode !== 'lift') { ease('sit', 0, 7); ease('bar', 0, 7); } pendulums(); }
+      acc = max(0, acc); trailT -= dt; if (trailT <= 0) { trailT = 0.2; findTrail(); }
+
+      const fast = mode === 'lift' && stage === 'ride' && !!input.hurry && rideD > L.load + 5 && L.off - rideD > 24; skier.timeScale += ((fast ? 5 : 1) - skier.timeScale) * (1 - exp(-dt * (fast ? 2.2 : 3.4))); if (abs(skier.timeScale - 1) < 0.004 && !fast) skier.timeScale = 1;
+      output(clamp(acc / DT, 0, 1), dt);
+    }
+
+    // ---------- everything other modules read
+    const fs = { y: 0, pitch: 0, roll: 0 };
+    function footSnow(x, z, yaw, half) { const fx = sin(yaw), fz = -cos(yaw), a = hAt(x + fx * half, z + fz * half), b = hAt(x - fx * half, z - fz * half), c = hAt(x, z),  rx = cos(yaw) * 0.25, rz = sin(yaw) * 0.25; fs.pitch = atan((a - b) / (2 * half)); fs.roll = atan((hAt(x - rx, z - rz) - hAt(x + rx, z + rz)) / 0.5); fs.y = max(c, (a + b) / 2) + 0.01; return fs; }
+    let fresh = true; const zero = () => [[0, 0, 0, 0, 0, 0], [0, 0, 0, 0, 0, 0], [0, 0, 0, 0, 0, 0]], last = { a: zero(), v: zero() }, FK = ['x', 'y', 'z', 'yaw', 'pitch', 'roll'];
+    const say = (key, text) => { const q = skier.prompt; if (!key) skier.prompt = null; else if (!q || q.key !== key || q.text !== text) skier.prompt = { key, text }; };
+    function output(k, dt) {
+      for (const q of KEYS) o[q] = mix(p[q], s[q], k);
+      for (const q of CYC) if (s[q] < p[q] - 0.5) o[q] = (mix(p[q], s[q] + 1, k)) % 1; else if (s[q] === 0) o[q] = 0;
+      const riding = mode === 'lift' && (stage === 'ride' || stage === 'wait'); if (riding) { o.x = s.x; o.y = s.y; o.z = s.z; o.h = s.h; }
+      const v = hypot(o.vx, o.vz), ps = skier.pose, st = skier.stats; let v3 = mode === 'lift' && stage === 'ride' ? L.v * skier.timeScale : hypot(v, v > 0.01 ? o.vy : 0);
+      // feet
+      const hx = sin(o.h), hz = -cos(o.h), rx = cos(o.h), rz = sin(o.h);
+      for (let i = 0; i < 2; i++) { const q = skier.feet[i], sd = i * 2 - 1;
+        if (mode === 'walk') { q.x = o['fx' + i]; q.z = o['fz' + i]; q.yaw = o['fh' + i] + sd * 0.12; footSnow(q.x, q.z, q.yaw, 0.14); const up = o['fl' + i]; q.y = fs.y + up + (air ? max(0, o.y - surf(o.x, o.z).y) : 0); q.pitch = fs.pitch * (1 - min(1, up * 8)) - up * 1.6; q.roll = fs.roll * 0.7 * (1 - min(1, up * 8)); q.down = up < 0.012 && !air; }
+        else {
+          const wide = 0.13 + 0.05 * o.carve + 0.05 * o.brake + 0.16 * o.wedge + 0.03 * o.tuck, inner = sd * o.edge > 0 ? 1 : -1; let side = sd * wide - o.so * 0.35, fore = 0.09 * abs(o.edge) * inner, up = 0, yaw = o.h - sd * 0.24 * o.wedge, roll = o.edge * 0.62 * (0.4 + 0.6 * smooth(1, 7, v)) - sd * 0.1 * o.wedge, pitch = 0;
+          if (o.skate > 0) { const c = (o.skate + i * 0.5) % 1, sw = sin(PI * clamp((c - 0.5) * 2, 0, 1)), kick2 = sin(PI * clamp(c * 2, 0, 1)); yaw += sd * (0.16 + 0.2 * kick2); side += sd * 0.2 * kick2; fore += 0.16 * sw - 0.12 * kick2; up = 0.07 * sw; roll -= sd * 0.2 * kick2; }
+          q.x = o.x + hx * fore + rx * side; q.z = o.z + hz * fore + rz * side; q.yaw = yaw; footSnow(q.x, q.z, yaw, 0.7);
+          const gap = mode === 'lift' ? 0 : max(0, o.y - surf(o.x, o.z).y); q.y = fs.y + up + gap; q.pitch = mix(fs.pitch + pitch, o.crouch * 0.1 + 0.06, min(1, gap * 4)); q.roll = mix(clamp(fs.roll, -0.5, 0.5) + roll, roll * 0.6, min(1, gap * 4)); q.down = up < 0.015 && gap < 0.03;
+          if (mode === 'fall' || o.fall > 0.01) { const f = o.fall; q.x += rx * sd * 0.16 * f + hx * 0.55 * f; q.z += rz * sd * 0.16 * f + hz * 0.55 * f; q.yaw += sd * 0.35 * f; footSnow(q.x, q.z, q.yaw, 0.7); q.y = max(q.y, fs.y + (i ? 0.16 : 0.03) * f); q.pitch = mix(q.pitch, fs.pitch + 0.22 * (i ? 1 : 0.3), f); q.roll += fallSide * 0.5 * f; q.down = f < 0.3 && q.down; }
+          if (mode === 'lift' && (stage === 'ride' || stage === 'unload')) { // hang from the seat, rest on the bar's foot rail, tips up at the top
+            const hang = stage === 'ride' ? scoop : 1 - smooth(0, 0.6, exitEase), dang = (1 - o.bar) * smooth(4, 9, rideD - L.load), tips = stage === 'ride' ? smooth(12, 4, L.off - rideD) : 1;
+            if (hang > 0) { seatAt(L, stage === 'ride' ? rideD : o.u, rq); const f = 0.46 + 0.05 * dang * sin(time * 1.9 + i * 2.2) + o.sway * 0.4, lx = rx * sd * 0.13, lz = rz * sd * 0.13; const cx = o.x + lx + hx * f, cz = o.z + lz + hz * f, cy = rq.y + T.seat - 0.5 + 0.09 * o.bar + 0.03 * tips + 0.02 * dang * sin(time * 2.1 + i * 2);
+              q.x = mix(q.x, cx, hang); q.z = mix(q.z, cz, hang); q.y = mix(q.y, cy, hang); q.pitch = mix(q.pitch, -0.05 + 0.16 * o.bar + 0.2 * tips + 0.05 * dang * sin(time * 1.7 + i), hang); q.roll = mix(q.roll, sd * 0.05, hang); q.down = hang < 0.1; } }
+        }
+      }
+      // eye
+      const e = skier.eye, cy = sin(o.cam), cz2 = -cos(o.cam), sx = cos(o.cam), sz = sin(o.cam), ph = o.walk * TAU, bob = o.amp;
+      const swayOut = mode === 'lift' && stage === 'ride' ? o.sway * 0.28 : 0, rum = o.rum * sin(time * 58) * 0.006;
+      e.x = o.x + cy * o.fo + sx * (o.so + sin(ph) * 0.014 * bob) + hx * swayOut; e.z = o.z + cz2 * o.fo + sz * (o.so + sin(ph) * 0.014 * bob) + hz * swayOut;
+      e.y = o.y + o.eh + o.knee + o.bump * 0.35 - (0.5 - 0.5 * cos(2 * ph + 0.6)) * (0.026 + 0.02 * o.run) * bob + rum;
+      e.yaw = o.cam + lookY; e.pitch = clamp(o.bp + lookP + o.sway * 0.55 + o.knee * 0.12, -1.5, 1.5); e.roll = o.roll + sin(ph) * 0.004 * bob; e.fov = o.fov;
+      // melt away what is left of the last mode
+      const now = [e, ...skier.feet], was = last.a, vel = last.v, off = [melt.eye, ...melt.feet];
+      if (melt.want) { for (let i = 0; i < 3; i++) for (let j = 0; j < 6; j++) { const d = was[i][j] + vel[i][j] * dt - now[i][FK[j]]; off[i][j] = clamp(j > 2 ? wrap(d) : d, -1.6, 1.6); } melt.t = 0; melt.want = false; if (mode === 'walk' || !skisOn) melt.eye[3] = 0; }
+      if (melt.t < 1) { melt.t = min(1, melt.t + dt / 0.45); const f = 1 - smooth(0, 1, melt.t); for (let i = 0; i < 3; i++) for (let j = 0; j < 6; j++) now[i][FK[j]] += off[i][j] * f; }
+      if (mode !== 'lift' && push(e.x, e.z, 0.24)) { e.x = hit.x; e.z = hit.z; } // the head stays out of trunks and walls
+      const floorY = hAt(e.x, e.z) + 0.38; if (e.y < floorY) e.y = floorY;
+      for (const q of skier.feet) { // nothing under the snow
+        if (skisOn) { const fx = sin(q.yaw) * 0.8, fz = -cos(q.yaw) * 0.8, tp = sin(q.pitch) * 0.8; const need = max(hAt(q.x, q.z), hAt(q.x + fx, q.z + fz) - tp - 0.05, hAt(q.x - fx, q.z - fz) + tp - 0.05); if (q.y < need) q.y = need; } else q.y = max(q.y, hAt(q.x, q.z)); }
+      for (let i = 0; i < 3; i++) for (let j = 0; j < 6; j++) { const q = now[i][FK[j]]; if (dt > 1e-4) vel[i][j] = fresh ? 0 : clamp((q - was[i][j]) / dt, -30, 30); was[i][j] = q; }
+      fresh = false;
+      // pose
+      ps.skisOn = skisOn; ps.speed = v3; ps.heading = o.h; ps.edge = clamp(o.edge, -1, 1); ps.carve = o.carve; ps.skid = o.skid; ps.brake = o.brake; ps.wedge = o.wedge; ps.tuck = o.tuck; ps.crouch = clamp(o.crouch - min(0, o.knee) * 1.5, 0, 1); ps.air = air; ps.airTime = airT; ps.pole = o.pole; ps.skate = o.skate; ps.walk = o.walk; ps.run = o.run; ps.bar = o.bar; ps.sit = o.sit; ps.fall = o.fall; ps.lean = o.roll; ps.bump = o.bump + o.knee;
+      // spray leaves the ski that is sliding, on the side it slides toward
+      const vr = o.vx * rx + o.vz * rz, sp = skier.spray, side = abs(vr) > 0.2 ? sign(vr) : abs(o.edge) > 0.1 ? -sign(o.edge) : 0, onSnow = mode === 'ski' && !air && skisOn && surfaceFriction(o.x, o.z) < 0.2;
+      sp.amount = onSnow || (mode === 'fall' && v > 1) ? clamp(o.skid * smooth(1.5, 9, v) * 1.25 + o.carve * smooth(6, 16, v) * 0.35 + o.wedge * smooth(1, 5, v) * 0.25, 0, 1) : 0; sp.side = side;
+      const ff = skier.feet[side > 0 ? 1 : 0]; sp.x = ff.x + hx * 0.2 + rx * side * 0.05; sp.y = ff.y + 0.04; sp.z = ff.z + hz * 0.2 + rz * side * 0.05; const out = 1.2 + 2.4 * o.skid; sp.vx = o.vx * 0.55 + rx * side * out; sp.vy = 0.8 + 2.2 * sp.amount; sp.vz = o.vz * 0.55 + rz * side * out;
+      st.speed = v3; skier.mode = mode;
+      // words
+      if (mode === 'lift') { const pr = stage === 'ride' ? clamp((rideD - L.load) / (L.off - L.load), 0, 1) : stage === 'unload' ? 1 : 0; const li = skier.liftInfo || (skier.liftInfo = { name: '', progress: 0, seconds: 0 }); li.name = L.name; li.progress = pr; li.seconds = stage === 'unload' ? 0 : max(0, (L.off - (stage === 'ride' ? rideD : L.load)) / L.v);
+        if (stage === 'ride' && rideD >= L.zone && rideD < L.off) say('E', 'Stand up and unload'); else if (stage === 'ride' && rideD > L.load + 5 && L.off - rideD > 24) say('Shift', 'Hold to speed up the ride'); else say(); }
+      else { skier.liftInfo = null; if (mode === 'fall') { if (fallT > 1.8) say('R', 'Get back up'); else say(); }
+        else { const l = v < 9 && nearLift(); if (l) say('E', 'Ride the ' + l.name); else if (mode === 'walk') { if (snowy(s.x, s.z)) say('F', 'Step into your skis'); else say(); } else if (stillT > 2.5) say('F', 'Take your skis off'); else say(); } }
+    }
+    return skier;
+  };
+})();

@@ -4,12 +4,29 @@ Open `dist/nashoba.html` (double-click it) in Chrome, Edge or Firefox. It needs 
 
 **Fly:** click the view, then mouse to look, W A S D to move, Space up, C down, wheel for speed, Esc to release the mouse. Help is in the toolbar.
 
+## Ski
+Press **Ski** (or G). You start on foot by the lodge, facing the Wardance Triple.
+
+| | Walking | Skiing | On the lift |
+|---|---|---|---|
+| W | walk | push off, then tuck | |
+| S | back up | snowplough, then hockey stop | |
+| A / D | sidestep | turn | |
+| Mouse | look | look | look |
+| Shift | run | | speed up the ride |
+| Space | hop | hold to crouch, let go to jump | |
+| E | get on a chairlift | get on a chairlift | |
+| F | skis on | skis off | |
+| R | | get up | |
+
+Esc pauses, M mutes, G goes back to flying. Pick a run from Trails to start at its top.
+
 ## Status
-This version is JavaScript and WebGL2. **It contains no Bloodlang yet.** `web/src/engine.js` (terrain, trees, flight) is written as a separate piece so a Blood WebAssembly module can replace it.
+This version is JavaScript and WebGL2. **It contains no Bloodlang yet.** `web/src/engine.js` (terrain, trees, flight) and `web/src/ski.js` (skiing, walking, lifts) are written as separate pieces so Blood WebAssembly modules can replace them.
 
 ## Folders
 - `dist/` the finished single-file page
-- `web/` source: `engine.js` terrain and flight, `models.js` lifts and buildings, `renderer.js` drawing, `app.js` controls
+- `web/` source: `engine.js` terrain and flight, `ski.js` skiing, walking and lift riding, `body.js` the first-person skier, `audio.js` sound, `models.js` lifts and buildings, `renderer.js` drawing, `app.js` controls
 - `data/` terrain, trees, trails, lifts and buildings, ready for the page
 - `tools/build.py` repacks `dist/nashoba.html` after an edit (`python tools/build.py`)
 - `tools/prep.py` made `data/` from the USGS elevation file and aerial photos
