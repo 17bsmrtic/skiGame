@@ -1,0 +1,12 @@
+{
+  "rename": {
+    "Ammonousuc": "Ammonoosuc",
+    "Barksville Glad": "Barksville Glade",
+    "Blueberrylane": "Blueberry Lane",
+    "Stoney Brook By Pass": "Stoney Brook Bypass"
+  },
+  "level": {
+    "Bear Notch Pass": "novice"
+  },
+  "glade_lines": []
+}

@@ -1,11 +1,20 @@
-"""Packs everything into one file that opens with a double-click: dist/nashoba.html"""
-import base64, pathlib
+"""Packs everything into one file that opens with a double-click: dist/skigame.html
+usage: python tools/build.py [output.html]"""
+import base64, pathlib, sys
 R = pathlib.Path(__file__).resolve().parent.parent
-data = 'window.NV=window.NV||{};NV.world=' + (R/'data/world.json').read_text() + ';NV.worldBin="' + base64.b64encode((R/'data/world.bin').read_bytes()).decode() + '";'
-js = [data] + [(R/'web/src'/f).read_text(encoding='utf-8') for f in ('engine.js','models.js','ski.js','body.js','renderer.js','audio.js','app.js')]
+MOUNTAINS = ('nashoba', 'attitash')
+SCRIPTS = ('engine.js', 'sites.js', 'lifts.js', 'trees.js', 'horizon.js', 'models.js', 'base_attitash.js', 'base_bearpeak.js', 'ski.js', 'body.js', 'renderer.js', 'audio.js', 'menu.js', 'app.js')
+def pack(m):
+    d = R/'data'/m
+    return 'NV.data.%s={world:%s,bin:"%s"};' % (m, (d/'world.json').read_text(encoding='utf-8'), base64.b64encode((d/'world.bin').read_bytes()).decode())
+js = ['window.NV=window.NV||{};NV.data={};' + ''.join(pack(m) for m in MOUNTAINS)]
+for f in SCRIPTS:
+    p = R/'web/src'/f
+    if p.exists(): js.append(p.read_text(encoding='utf-8'))
+    else: print('missing', f)
 tags = ''.join('<script>\n' + s.replace('</script', '<\\/script') + '\n</script>\n' for s in js)
 html = (R/'web/index.template.html').read_text(encoding='utf-8')
 assert '<!--SCRIPTS-->' in html
-(R/'dist').mkdir(exist_ok=True)
-(R/'dist/nashoba.html').write_text(html.replace('<!--SCRIPTS-->', tags), encoding='utf-8')
-print('dist/nashoba.html', round((R/'dist/nashoba.html').stat().st_size/1e6, 2), 'MB')
+out = pathlib.Path(sys.argv[1]) if len(sys.argv) > 1 else R/'dist/skigame.html'
+out.parent.mkdir(exist_ok=True); out.write_text(html.replace('<!--SCRIPTS-->', tags), encoding='utf-8')
+print(out, round(out.stat().st_size/1e6, 2), 'MB')

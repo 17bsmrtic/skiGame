@@ -61,3 +61,32 @@ First-person skier: gloves/sleeves, poles, legs, boots, skis. No head. Skis and 
 cam may carry roll and fov (defaults 0 and PI/3). opts.fp = null | {skier, draws (array from body.update)}: draws the body (lit and shadowed like models, included in the near shadow map), snow spray, ski tracks and footprints left in the snow, near plane 0.1.
 
 ## NV.createAudio() (audio.js) -> { start() (from a user gesture), update(skier|null, dt, opts), event(e), setMuted(bool), muted }  all synthesised with WebAudio
+
+# Two mountains (this part overrides anything above that conflicts)
+One game, one codebase, two mountains: 'nashoba' (2000 x 2000 m) and 'attitash' (3500 x 2750 m, two peaks: Attitash on the east/right, Bear Peak on the west/left; the hill faces NORTH, bases at the top of the map along Route 302, z ~ 500-950; Attitash summit about (3043,2051) 720 m, Bear Peak summit about (1072,2395) 625 m, valley 180-200 m).
+Nashoba must keep looking, feeling and performing exactly as it does now. The HUD, controls, sounds and style are the same on both.
+Load order: data, engine, sites, lifts, trees, horizon, models, base_attitash, base_bearpeak, ski, body, renderer, audio, menu, app.
+NEVER hard-code 2000, S, or a trail/lift name in shared code: use engine.W, engine.D (index z*W+x) and world.site.
+Work files: aerial photo of Attitash, 1 px = 1 m in the game frame: /home/claude/work/att/aerial_1m.jpg (3500x2750, summer); overlay of mask, trails (green/blue/black) and lifts: /home/claude/work/att/check_1m.jpg. Node loader for tests: const T=require('/home/claude/work/eng2.js'); const {world,engine}=await T.load('attitash'). Untouched previous version: /home/claude/work/before_attitash.
+
+## Flow (app.js, menu.js)
+Page opens on the menu (NV.showMenu). Choosing a mountain -> NV.boot(id) -> {world, engine} -> buildModels -> createRenderer -> play. "Mountains" button in the game -> location.hash='' and reload -> menu. Hash '#nashoba' / '#attitash' skips the menu (also '#attitash,still' for tests). Only the chosen mountain is unpacked.
+
+## NV.data[id] = {world, bin}; world: id, name, W, D, trails, glades[{name,level,pts}] (Attitash; polygons with thinned trees you may ski through), lifts, buildings[{name,kind,levels,pts}], water, parking, roads, rails, streams[{kind,pts}], and world.site (from sites.js)
+engine additions: engine.W, engine.D, engine.horizon (null | {mid,far:{n,x0,z0,cell,h}} real surrounding mountains; mid = 12 km square at 15 m, far = 60 km square at 75 m, same frame and metres)
+engine.trees type: 0 bare hardwood (maple, beech), 1 white pine, 2 spruce/fir, 3 paper birch. engine.cls adds 6 = river (dark open water with ice shelves).
+
+## NV.sites[id] (sites.js) everything that differs per mountain and is not map data
+{ tagline, stats:{vertical ft, trails, lifts, summit ft}, overview:{tx,tz,ty, dirX,dirZ (unit vector from target toward the camera), rise, near, far, pts:[[x,z]...] that must fit}, tour:[[x,z,h,lookX,lookZ,caption]...], start:{lift, x, z, yaw, label}, bases:[{name,x,z,yaw}...] (places to start on foot),
+  lifts:{[lift name]:{speed m/s, detachable:bool, spacing m, paint:'#rrggbb', terminal:'modern'|'classic', maker}}, night:{lamps:bool}, light:{dayAz,dayEl...} optional preset overrides, snowmaking, audio:{...}, groups:[{title, trails:[names]...}] optional list order }
+
+## NV.liftMotion (lifts.js) single source of truth for chair positions, used by renderer.js AND ski.js AND audio
+NV.liftMotion(chairPath) -> { n (chairs on the whole loop), len, slotAt(i, t) -> distance along the closed loop 0..len, pose(d, out) -> {x,y,z,yaw}, speedAt(d) m/s, upLen (loop distance where the up side ends), seats }
+Closed loop: up side, round the top bullwheel, down side, round the bottom, so chairs never pop. Fixed-grip lifts run at constant speed. Detachables run at line speed (5 m/s) and slow to about 1 m/s through the terminals; chairs are evenly spaced in TIME.
+chairPaths entries gain name, detachable. NV.buildModels returns chair meshes in `chairs:{[key]:mesh}` with chairPath.chair = key (old chair2/chair3 still provided).
+
+## NV.siteModels[id](ctx) (base_attitash.js, base_bearpeak.js register functions in NV.siteModels.attitash = [fn, ...]) hand-built places. models.js calls each with ctx {M (Builder), K (colours), C, world, engine, G (heightAt), lines, lamps, labels, tidy, hull, earclip, helpers..., claim(building) -> marks a footprint as handled so the generic builder skips it, solids (push [[x,z]...] polygons or {x,z,r} that skiers bump into)}. Returned models gain `solids`; ski.js collides with them.
+
+## NV.trees (trees.js) {count, mesh(kind), leafCanvas(), kindOf(type, rnd), conifer(kind)}   kinds may grow
+## NV.buildHorizon(world, engine) (horizon.js) -> null (use the renderer's own ring) | {v, idx (Uint32), trees: Float32Array n*5 like engine.trees outside the map, optional extra layers} for real mountains beyond the map; vertex layout 7 floats x,y,z,nx,ny,nz,forest 0..1 like D.ring, plus agreed extra attributes
+Skier timeScale may reach 8 on lifts longer than 1000 m.

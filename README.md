@@ -1,11 +1,11 @@
-# Nashoba Valley flyover
+# Ski game: Nashoba Valley and Attitash
 
-Open `dist/nashoba.html` (double-click it) in Chrome, Edge or Firefox. It needs no server or internet.
+Open `dist/skigame.html` (double-click it) in Chrome, Edge or Firefox and pick a mountain. The Mountains button takes you back to the menu. It needs no server or internet.
 
 **Fly:** click the view, then mouse to look, W A S D to move, Space up, C down, wheel for speed, Esc to release the mouse. Help is in the toolbar.
 
 ## Ski
-Press **Ski** (or G). You start on foot by the lodge, facing the Wardance Triple.
+Press **Ski** (or G). At Nashoba you start on foot by the lodge, facing the Wardance Triple. At Attitash you choose the Attitash or Bear Peak base.
 
 | | Walking | Skiing | On the lift |
 |---|---|---|---|
@@ -25,16 +25,16 @@ Esc pauses, M mutes, G goes back to flying. Pick a run from Trails to start at i
 This version is JavaScript and WebGL2. **It contains no Bloodlang yet.** `web/src/engine.js` (terrain, trees, flight) and `web/src/ski.js` (skiing, walking, lifts) are written as separate pieces so Blood WebAssembly modules can replace them.
 
 ## Folders
-- `dist/` the finished single-file page
-- `web/` source: `engine.js` terrain and flight, `ski.js` skiing, walking and lift riding, `body.js` the first-person skier, `audio.js` sound, `models.js` lifts and buildings, `renderer.js` drawing, `app.js` controls
-- `data/` terrain, trees, trails, lifts and buildings, ready for the page
-- `tools/build.py` repacks `dist/nashoba.html` after an edit (`python tools/build.py`)
-- `tools/prep.py` made `data/` from the USGS elevation file and aerial photos
+- `dist/skigame.html` the finished single-file game (`dist/nashoba.html` is the older Nashoba-only version)
+- `web/src/` source: `menu.js` mountain menu, `sites.js` what differs per mountain, `engine.js` terrain and flight, `lifts.js` how chairs move, `ski.js` skiing, walking and riding, `body.js` the first-person skier, `models.js` lifts and buildings, `base_attitash.js` and `base_bearpeak.js` the two Attitash bases, `trees.js`, `horizon.js` the real White Mountains, `renderer.js` drawing, `audio.js` sound, `app.js` controls and screens
+- `data/nashoba`, `data/attitash` terrain, trees, trails, lifts and buildings
+- `tools/build.py` repacks the game after an edit (`python tools/build.py`)
+- `tools/prep_*.py` made the data, `tools/make_previews.py` the menu paintings
 - `CONTRACT.md` how the pieces fit together
 
 ## What is real and what is guessed
-Real: ground shape (USGS 1 m survey, lightly smoothed as snow), 17 trails and the lift lines, lift towers, building footprints, ponds, roads and lots (OpenStreetMap), and where trees stand (USGS aerial photo).
-Guessed: building heights, roofs and colours, lift machinery, tree heights and species, and every light, snow gun, fence, sign and parked car. Beyond the 2 km square the land is invented.
+Real: ground shape (USGS 1 m survey, lightly smoothed as snow), trails, lift lines and towers, building footprints, ponds, roads and lots (OpenStreetMap), where trees stand (USGS aerial photos), and the mountains around Attitash (USGS).
+Guessed: building heights, walls and colours, lift colours and machinery, tree sizes and most species, people, cars, snow guns, signs, sounds and lights. Trail names and difficulty come from OpenStreetMap, not the resort's own trail map. Beyond Nashoba's 2 km square the land is invented.
 
-Elevation and imagery: USGS (public domain). Map data (c) OpenStreetMap contributors, ODbL. Unofficial fan project, not affiliated with the ski area.
+Elevation and imagery: USGS (public domain). Map data (c) OpenStreetMap contributors, ODbL. Unofficial fan project, not affiliated with either ski area.
 # skiGame

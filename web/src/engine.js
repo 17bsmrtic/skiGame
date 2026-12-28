@@ -1,7 +1,7 @@
 // Terrain, trees and flight camera. Interim JavaScript version: the Bloodlang module replaces this file and keeps the same interface.
 (() => {
   const NV = (window.NV = window.NV || {});
-  const S = 2000, clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
+  const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
 
   async function inflate(b64) {
     const bin = atob(b64), u = new Uint8Array(bin.length);
@@ -10,12 +10,12 @@
     return new Uint8Array(await new Response(s).arrayBuffer());
   }
 
-  function decodeHeights(raw, [off, len], min, unit) {
+  function decodeHeights(raw, [off, len], min, unit, W) {
     // two byte planes of a 2D second difference, 16-bit wrap-around
-    const n = len / 2, out = new Float32Array(n), up = new Int32Array(S);
-    for (let z = 0, i = 0; z < S; z++) {
+    const n = len / 2, out = new Float32Array(n), up = new Int32Array(W), D = n / W;
+    for (let z = 0, i = 0; z < D; z++) {
       let run = 0;
-      for (let x = 0; x < S; x++, i++) {
+      for (let x = 0; x < W; x++, i++) {
         up[x] = (up[x] + (raw[off + i] | (raw[off + n + i] << 8))) & 0xffff; // undo row difference
         run = (run + up[x]) & 0xffff;                                        // undo column difference
         out[i] = min + run * unit;
@@ -25,19 +25,19 @@
   }
 
   function createEngine(world, raw) {
-    const sec = world.sections;
-    const heights = decodeHeights(raw, sec.height, world.minElev, world.unit);
+    const sec = world.sections, W = world.W || 2000, D = world.D || 2000, Q = world.treeScale || 32;
+    const heights = decodeHeights(raw, sec.height, world.minElev, world.unit, W);
     const cls = raw.slice(sec.cls[0], sec.cls[0] + sec.cls[1]);
     const heightAt = (x, z) => {
-      x = clamp(x, 0, S - 1.001); z = clamp(z, 0, S - 1.001);
-      const xi = x | 0, zi = z | 0, fx = x - xi, fz = z - zi, i = zi * S + xi;
-      const a = heights[i], b = heights[i + 1], c = heights[i + S], d = heights[i + S + 1];
+      x = clamp(x, 0, W - 1.001); z = clamp(z, 0, D - 1.001);
+      const xi = x | 0, zi = z | 0, fx = x - xi, fz = z - zi, i = zi * W + xi;
+      const a = heights[i], b = heights[i + 1], c = heights[i + W], d = heights[i + W + 1];
       return a + (b - a) * fx + (c - a) * fz + (a - b - c + d) * fx * fz;
     };
     const tn = world.treeCount, tr = new Uint16Array(raw.slice(sec.trees[0], sec.trees[0] + sec.trees[1]).buffer);
     const trees = new Float32Array(tn * 5);
     for (let i = 0; i < tn; i++) {
-      const x = tr[i * 4] / 32, z = tr[i * 4 + 1] / 32;
+      const x = tr[i * 4] / Q, z = tr[i * 4 + 1] / Q;
       trees.set([x, heightAt(x, z) - 0.15, z, tr[i * 4 + 2] / 100, tr[i * 4 + 3]], i * 5);
     }
 
@@ -79,17 +79,20 @@
       let wx = sy * cp * f + cy * r, wy = sp * f + u, wz = -cy * cp * f + sy * r;
       const l = Math.hypot(wx, wy, wz), s = l > 1 ? inp.speed / l : inp.speed, k = 1 - Math.exp(-dt * 6);
       v[0] += (wx * s - v[0]) * k; v[1] += (wy * s - v[1]) * k; v[2] += (wz * s - v[2]) * k;
-      camera.x = clamp(camera.x + v[0] * dt, 5, S - 6);
-      camera.z = clamp(camera.z + v[2] * dt, 5, S - 6);
-      camera.y = clamp(camera.y + v[1] * dt, heightAt(camera.x, camera.z) + 2, 900);
+      camera.x = clamp(camera.x + v[0] * dt, 5, W - 6);
+      camera.z = clamp(camera.z + v[2] * dt, 5, D - 6);
+      camera.y = clamp(camera.y + v[1] * dt, heightAt(camera.x, camera.z) + 2, 1600);
     }
-    return { heights, cls, trees, heightAt, gridMesh, camera, step };
+    // real mountains around the map: { mid, far } each { n, x0, z0, cell, h: Float32Array(n*n) } in this map's metres (Attitash only)
+    const horizon = world.horizon ? Object.fromEntries(Object.entries(world.horizon).map(([k, g]) => [k, { ...g, h: decodeHeights(raw, sec[k], g.min, g.unit, g.n) }])) : null;
+    return { W, D, horizon, heights, cls, trees, heightAt, gridMesh, camera, step };
   }
 
   NV.createEngine = createEngine;
-  NV.boot = async () => {
-    const world = NV.world, raw = await inflate(NV.worldBin);
-    NV.worldBin = null;
+  // NV.data[id] = { world, bin (base64) }, filled by data.js; one mountain is unpacked per page load
+  NV.boot = async (id) => {
+    const pack = NV.data[id], world = (NV.world = pack.world), raw = await inflate(pack.bin);
+    pack.bin = null; world.site = (NV.sites || {})[id] || {};
     return { world, engine: (NV.engine = createEngine(world, raw)) };
   };
 })();
