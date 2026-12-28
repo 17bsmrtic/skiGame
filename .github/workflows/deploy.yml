@@ -28,7 +28,7 @@ jobs:
       - name: Put it in the site folder as the home page
         run: |
           mkdir -p _site
-          cp dist/nashoba.html _site/index.html
+          cp dist/skigame.html _site/index.html
 
       - name: Set up Pages
         uses: actions/configure-pages@v6
