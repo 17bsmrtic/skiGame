@@ -19,12 +19,12 @@
   // ================================================================= channels
   // hands: out, up, forward from the own shoulder to the wrist, in a frame that turns with the chest but stays nearly level; pole: direction from grip to tip in the same frame
   const NAMES = ['ext', 'tp', 'cr', 'cy', 'py', 'pp', 'pr', 'want', 'side', 'lean', 'hy', 'hp', 'hr', 'shrug',
-    'Lx', 'Ly', 'Lz', 'La', 'Lb', 'Lc', 'Le', 'Rx', 'Ry', 'Rz', 'Ra', 'Rb', 'Rc', 'Re', 'knee', 'fwd', 'up', 'sep', 'fp', 'tum', 'sit', 'back', 'low', 'press', 'Ls', 'Rs'];
+    'Lx', 'Ly', 'Lz', 'La', 'Lb', 'Lc', 'Le', 'Rx', 'Ry', 'Rz', 'Ra', 'Rb', 'Rc', 'Re', 'knee', 'fwd', 'up', 'sep', 'fp', 'tum', 'sit', 'back', 'low', 'press', 'Ls', 'Rs', 'tk'];
   const N = NAMES.length, C = {}; NAMES.forEach((n, i) => (C[n] = i));
-  const { ext, tp, cr, cy, py, pp, pr, want, side, lean, hy, hp, hr, shrug, Lx, Ra, Rx, knee, fwd, up, sep, fp, tum, sit, back, low, press, Ls } = C;
+  const { ext, tp, cr, cy, py, pp, pr, want, side, lean, hy, hp, hr, shrug, Lx, Ra, Rx, knee, fwd, up, sep, fp, tum, sit, back, low, press, Ls, tk } = C;
   const W = new Float64Array(N).fill(8), Q = new Float64Array(N).fill(0.9); // spring speed (1/s) and damping
   const set = (l, w, q) => { for (const n of l.split(' ')) { W[C[n]] = w; Q[C[n]] = q; } };
-  set('ext tp', 10, 0.8); set('cr cy', 8, 0.75); set('py pp pr', 10, 0.9); set('lean', 16, 1); set('side', 9, 0.9); set('hy', 9, 0.95); set('hp hr', 9, 0.85); set('Lx Ly Lz Rx Ry Rz', 12, 0.68); set('La Lb Lc Ra Rb Rc', 12, 0.6); set('Le Re', 9, 0.9); set('sit low', 22, 1); set('tum', 14, 1); set('fwd up sep fp', 9, 0.9); set('press', 11, 0.55); set('Ls Rs', 10, 1); // Ls, Rs: how far the pole hangs free from its strap
+  set('ext tp', 10, 0.8); set('cr cy', 8, 0.75); set('py pp pr', 10, 0.9); set('lean', 16, 1); set('side', 9, 0.9); set('hy', 9, 0.95); set('hp hr', 9, 0.85); set('Lx Ly Lz Rx Ry Rz', 12, 0.68); set('La Lb Lc Ra Rb Rc', 12, 0.6); set('Le Re', 9, 0.9); set('sit low', 22, 1); set('tum', 14, 1); set('fwd up sep fp', 9, 0.9); set('press', 11, 0.55); set('Ls Rs', 10, 1); set('tk', 10, 1); // Ls, Rs: how far the pole hangs free from its strap
   const A = new Float64Array(N); // the aim being written
 
   // ================================================================= little vector kit (flat arrays, nothing allocated per call)
@@ -79,9 +79,10 @@
       hx: abs(r('thighL', 0)) * x('pelvis'), wy: (r('chest', 1) - r('pelvis', 1)) * y('pelvis'), ny: (r('head', 1) - r('chest', 1)) * y('chest'), sy: (r('armL', 1) - r('chest', 1)) * y('chest'), sx: abs(r('armL', 0)) * x('chest'), bum: 0.115 * S[B.pelvis * 3 + 2],
       x: new Float64Array(N), v: new Float64Array(N), fresh: true, mode: '', off: V(12), was: V(12), num: V(6), plant: 1, push: false, goofy: !!(npc.ai && npc.ai.goofy), free: h(6) - 0.5 > 0.35 ? 0 : 1, // free: the hand that waves and talks; the other one keeps the poles on the chair
       kn: V(6), kd: V(6), hold: 0, // num: last x, y, z, vertical speed, pole phase, shuffle phase; numbers live in arrays so that the shape of this object never changes
-      hide: [],
+      hide: [], small: smooth(-1.55, -1.25, -p.h), fists: 0.5, // small: 1 = tucks like a child, higher and looser
     };
     q.sk = min(1, S[B.foreL * 3 + 1] * 1.02); // hand distances follow the length of the arms
+    q.fists = (mix(0.066, 0.095, q.small) * q.k - q.sx) / q.sk; // wrists this far from the middle in a tuck: the gloves just touch
     const no = q.hide; if (!q.poles) no.push(B.poleL, B.poleR); if (p.board) no.push(B.skiL, B.skiR); else no.push(B.board); if (l.helmetOn === false) no.push(B.helmet); else no.push(B.hat); if (!l.backpack) no.push(B.pack);
     if (!(p.sex === 'f' && npc.type !== 'senior' ? h(8) < 0.72 : h(8) < 0.03)) no.push(B.hair);
     return q;
@@ -131,9 +132,9 @@
       A[u + 1] -= 0.04 * w + 0.17 * deep; A[u] += 0.14 * deep; A[u + 2] -= 0.10 * deep; A[d + 1] += 0.05 * w + 0.10 * deep; A[d] += 0.05 * w + 0.13 * deep; A[d + 2] += 0.03 * w;
     }
     if (brake > 0.02) { for (let s = 0; s < 2; s++) { hand(s, 0.27, -0.17, 0.36, brake * 0.8 * go); pole(s, 0.45, -0.72, -0.5, brake * 0.7 * go); } }
-    if (tuck > 0.02 && !q.board) { // bombers hold a loose, slightly silly tuck
-      const w = tuck; A[ext] = mix(A[ext], 0.68 + o[0] * 0.05, w); A[tp] = mix(A[tp], 1.24 + o[1] * 0.14, w); A[want] = mix(A[want], 0.04, w); A[hp] = mix(A[hp], 0.05, w); A[cy] *= 1 - w; A[py] *= 1 - w;
-      for (let s = 0; s < 2; s++) { hand(s, -0.06, -0.20, 0.42, w); pole(s, 0.10, 0.02, -1, w); elbow(s, 0.35, w); }
+    if (tuck > 0.02 && !q.board) { // a real tuck: hips low, back flat, fists together ahead of the chin, elbows in front of the knees, poles under the arms, along the ribs (on the way there they dip, to pass between arm, ribs and thigh). Bombers only reach 0.7, so most of it is there by then. Children: higher and looser
+      const w = tuck * (2 - tuck), c = q.small; A[ext] = mix(A[ext], mix(0.645, 0.73, c) + o[0] * 0.03, w); A[tp] = mix(A[tp], mix(1.33, 1.12, c) + o[1] * 0.06, w); A[want] = mix(A[want], mix(0.05, 0.03, c), w); A[hp] = mix(A[hp], mix(0.10, 0.06, c), w); A[cy] *= 1 - w; A[py] *= 1 - w; A[knee] = mix(A[knee], 0.12, w); A[tk] = w;
+      for (let s = 0; s < 2; s++) { hand(s, q.fists, mix(0.05, 0.0, c) + o[4] * 0.02, mix(0.385, 0.36, c), w); pole(s, mix(0.31, 0.35, c), mix(-0.62, -0.73, c) - 1.1 * w * (1 - w), -0.90, w); elbow(s, 0.87, w); }
     } else if (tuck > 0.02) { A[ext] -= 0.12 * tuck; A[tp] += 0.25 * tuck; }
 
     // ---- skating and pushing along
@@ -205,6 +206,7 @@
         if (q.poles) { hand(0, 0.12, -0.24, 0.30, e); hand(1, 0.12, -0.24, 0.30, e); pole(0, 0.12, -1, -0.10, e); pole(1, 0.12, -1, -0.10, e); } else { hand(0, 0.03, -0.44, 0.22, e); hand(1, 0.03, -0.44, 0.22, e); }
         const du = sat(f.dust); if (du > 0) { const g = sin(t * 13), g2 = sin(t * 13 + 2.4); A[tp] += 0.30 * du; A[cy] += 0.20 * sin(t * 4) * du; A[hp] += 0.35 * du; hand(0, -0.02, -0.46 + 0.09 * g, 0.16, du); hand(1, -0.02, -0.46 + 0.09 * g2, 0.16, du); pole(0, 0.7, -0.45, -0.6, du); pole(1, 0.7, -0.45, -0.6, du); } }
     }
+    if (A[tk] > 0) A[tk] *= (1 - down) * (1 - sitting) * (1 - air) * (1 - brake) * (1 - max(wv, ch, five)) * (sk > 0 ? 0.1 : 1) * (pc > 0 && q.poles ? 1 - bump(clamp(pc / 0.82, 0, 1)) : 1);
     // breathing, deeper after some work
     const br = sin(T * (kid ? 2.6 : 1.9)); A[tp] += 0.010 * br; A[shrug] += 0.005 * br + (rest > 0.5 ? 0.004 : 0);
   }
@@ -234,12 +236,13 @@
     }
   }
   function arms(npc, q, t, out, wSit, wLow, bend) {
-    const X = q.x, S = q.S, k = q.k, hAt = NV.engine && NV.engine.heightAt, follow = max(wLow, 0.32);
+    const X = q.x, S = q.S, k = q.k, hAt = NV.engine && NV.engine.heightAt, follow = max(wLow, 0.32), tuk = sat(X[tk]);
     // ---- arms. The hands live in a frame that turns with the chest but stays more level than it
     turn(fB, X[cy], X[cr] * mix(0.55, 1, wLow), bend * follow, fM);
     for (let i = 0; i < 2; i++) {
-      const sd = i * 2 - 1, c = i ? Rx : Lx; at(fC, chest, sd * q.sx, q.sy + X[shrug] * k, 0, sh); at(fM, sh, sd * X[c] * q.sk, X[c + 1] * q.sk, X[c + 2] * q.sk, wr);
-      if (q.hold === 1) { const g = 0.86 * (1 - wLow) * smooth(0.3, 0.1, abs(X[c] - 0.02)); for (let j = 0; j < 3; j++) wr[j] = mix(wr[j], q.kn[i * 3 + j] + fB[3 + j] * 0.075 * k - fT[j] * sd * 0.01, g); }
+      const sd = i * 2 - 1, c = i ? Rx : Lx; at(fC, chest, sd * q.sx, q.sy + X[shrug] * k, 0, sh); let from = sh; if (tuk > 0) { at(fC, chest, 0, q.sy + X[shrug] * k, 0, tmp); for (let j = 0; j < 3; j++) tmp[j] = mix(sh[j], tmp[j] + fM[j] * sd * q.sx, tuk); from = tmp; } // in a tuck both fists are measured from the middle, so they stay together when the chest leans
+      at(fM, from, sd * X[c] * q.sk, X[c + 1] * q.sk, X[c + 2] * q.sk, wr);
+      if (q.hold === 1) { const g = 0.86 * (1 - tuk) * (1 - wLow) * smooth(0.3, 0.1, abs(X[c] - 0.02)); for (let j = 0; j < 3; j++) wr[j] = mix(wr[j], q.kn[i * 3 + j] + fB[3 + j] * 0.075 * k - fT[j] * sd * 0.01, g); }
       else if (q.hold === 2) { // the bar: closed at the lap, open above the head
         const b1 = sat(npc.sk.bar), an = 1.95 * (1 - b1), y = -0.33 * cos(an) + 0.69 * sin(an), z = 0.69 * cos(an) + 0.33 * sin(an), g = wSit * smooth(0.55, 0.95, b1) * (q.poles && i !== q.free ? 0 : 1) * (1 - sat(npc.sk.talk) * (i === q.free ? 1 : 0) * smooth(-0.2, 0.3, sin((t + q.ph * 3) * 0.7))) * (1 - (npc.sk.wave || 0)) * (q.k < 0.78 ? smooth(0.62, 0.78, q.k) : 1); if (g > 0) { const s = sin(npc.yaw), cc = -cos(npc.yaw), u = -0.27 + z - 0.055, l = sd * 0.15; wr[0] = mix(wr[0], npc.x + s * u - cc * l, g); wr[1] = mix(wr[1], npc.seatY + 0.71 + y + 0.05, g); wr[2] = mix(wr[2], npc.z + cc * u + s * l, g); } }
       if (wLow > 0.01 && hAt) { const g = hAt(wr[0], wr[2]) + 0.05 * k; if (wr[1] < g) wr[1] = mix(wr[1], g, wLow); }
@@ -252,13 +255,15 @@
       // hand: the pole wants a direction, the wrist gives way by at most 45 degrees
       let px = fM[0] * sd * X[c + 3] + fM[3] * X[c + 4] + fM[6] * X[c + 5], pyy = fM[1] * sd * X[c + 3] + fM[4] * X[c + 4] + fM[7] * X[c + 5], pz = fM[2] * sd * X[c + 3] + fM[5] * X[c + 4] + fM[8] * X[c + 5], pl = len3(px, pyy, pz) || 1; px /= pl; pyy /= pl; pz /= pl;
       if (q.poles && hAt && wSit < 0.5) { const gx = wr[0] - ux * q.fi, gy = wr[1] - uy * q.fi, gz = wr[2] - uz * q.fi, s = hAt(gx + px * q.po, gz + pz * q.po) + 0.015 - gy; if (pyy * q.po < s) { const n = clamp(s / q.po, -1, 0.9), o = hypot(px, pz), w = sqrt(1 - n * n); if (o > 0.02) { px *= w / o; pz *= w / o; } else { px = fM[0] * sd * w; pz = fM[2] * sd * w; } pyy = n; } }
-      let s = px * ux + pyy * uy + pz * uz, zx = px - ux * s, zy = pyy - uy * s, zz = pz - uz * s, zl = len3(zx, zy, zz); if (zl < 0.08) { const w = zl / 0.08; zx += (sy * uz - sz * uy) * (1 - w) * 0.08; zy += (sz * ux - sx * uz) * (1 - w) * 0.08; zz += (sx * uy - sy * ux) * (1 - w) * 0.08; zl = len3(zx, zy, zz) || 1; } zx /= zl; zy /= zl; zz /= zl;
-      s = clamp(s, -0.7, 0.7); const co = sqrt(1 - s * s), Zx = zx * co + ux * s, Zy = zy * co + uy * s, Zz = zz * co + uz * s, Yx = ux * co - zx * s, Yy = uy * co - zy * s, Yz = uz * co - zz * s, Hx = Yy * Zz - Yz * Zy, Hy = Yz * Zx - Yx * Zz, Hz = Yx * Zy - Yy * Zx;
+      // In a tuck the shaft runs back almost along the forearm and says nothing about how the fist is turned. So the fist follows the forearm, thumb up, and the shaft lies slantwise in it.
+      const dn = 1.4 * tuk, ax = px - fM[3] * dn, ay = pyy - fM[4] * dn, az = pz - fM[5] * dn;
+      let s = ax * ux + ay * uy + az * uz, zx = ax - ux * s, zy = ay - uy * s, zz = az - uz * s, zl = len3(zx, zy, zz); if (zl < 0.08) { const w = zl / 0.08; zx += (sy * uz - sz * uy) * (1 - w) * 0.08; zy += (sz * ux - sx * uz) * (1 - w) * 0.08; zz += (sx * uy - sy * ux) * (1 - w) * 0.08; zl = len3(zx, zy, zz) || 1; } zx /= zl; zy /= zl; zz /= zl;
+      s = clamp(s, -0.7, 0.7) * (1 - tuk); const co = sqrt(1 - s * s), Zx = zx * co + ux * s, Zy = zy * co + uy * s, Zz = zz * co + uz * s, Yx = ux * co - zx * s, Yy = uy * co - zy * s, Yz = uz * co - zz * s, Hx = Yy * Zz - Yz * Zy, Hy = Yz * Zx - Yx * Zz, Hz = Yx * Zy - Yy * Zx;
       // the forearm turns half way with the hand
       let fx = sx + Hx, fy = sy + Hy, fz = sz + Hz; s = fx * ux + fy * uy + fz * uz; fx -= ux * s; fy -= uy * s; fz -= uz * s; s = len3(fx, fy, fz); if (s < 0.2) { fx = sx; fy = sy; fz = sz; s = 1; } fx /= s; fy /= s; fz /= s;
       put(out, i ? B.foreR : B.foreL, fx, fy, fz, ux, uy, uz, fy * uz - fz * uy, fz * ux - fx * uz, fx * uy - fy * ux, el, S, REST);
       put(out, i ? B.handR : B.handL, Hx, Hy, Hz, Yx, Yy, Yz, Zx, Zy, Zz, wr, S, REST);
-      gr[0] = wr[0] - Yx * q.fi; gr[1] = wr[1] - Yy * q.fi; gr[2] = wr[2] - Yz * q.fi; { const g = gp[i]; g[0] = gr[0]; g[1] = gr[1]; g[2] = gr[2]; g[3] = Yx; g[4] = Yy; g[5] = Yz; g[6] = Zx; g[7] = Zy; g[8] = Zz; }
+      gr[0] = wr[0] - Yx * q.fi; gr[1] = wr[1] - Yy * q.fi; gr[2] = wr[2] - Yz * q.fi; { const g = gp[i]; g[0] = gr[0]; g[1] = gr[1]; g[2] = gr[2]; g[3] = Yx; g[4] = Yy; g[5] = Yz; g[6] = Zx; g[7] = Zy; g[8] = Zz; if (tuk > 0) { const e = smooth(0, 0.16, tuk), a = mix(Zx, px, e), b = mix(Zy, pyy, e), c = mix(Zz, pz, e), l = len3(a, b, c) || 1; g[6] = a / l; g[7] = b / l; g[8] = c / l; } }
     }
     if (!q.poles) return;
     const ride = smooth(0.1, 0.8, wSit), fx = sin(npc.yaw), fz = -cos(npc.yaw), keep = gp[1 - q.free];

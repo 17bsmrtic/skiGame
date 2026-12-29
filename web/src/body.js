@@ -102,8 +102,8 @@
       // strap: flat webbing loop hanging from the top of the grip round the wrist
       const Q = [[0.004, -0.014, -0.060], [0.036, -0.030, -0.040], [0.049, -0.062, -0.012], [0.042, -0.092, 0.020], [0.012, -0.100, 0.044], [-0.022, -0.090, 0.036], [-0.038, -0.066, 0.008], [-0.026, -0.036, -0.034]], P = [];
       for (let i = 0; i < 8; i++) for (let k = 0; k < 4; k++) { const [a, b, c, d] = [Q[(i + 7) % 8], Q[i], Q[(i + 1) % 8], Q[(i + 2) % 8]], t = k / 4; P.push([0, 1, 2].map((q) => 0.5 * (2 * b[q] + (c[q] - a[q]) * t + (2 * a[q] - 5 * b[q] + 4 * c[q] - d[q]) * t * t + (3 * b[q] - a[q] - 3 * c[q] + d[q]) * t * t * t))); }
-      const ctr = [0.005, -0.06, -0.008], W = P.map((p, i) => { const d = unit(sub(P[(i + 1) % 32], P[(i + 31) % 32])), n = ortho(d, sub(p, ctr)), a = cross(d, n); return [[1, 1], [-1, 1], [-1, -1], [1, -1]].map(([u, v]) => add(add(p, a, u * 0.0085), n, v * 0.0014)); }); W.push(W[0]); g.loft(W, K.cuff, M.cloth, false);
-      out.pole = g.done(42); }
+      const ctr = [0.005, -0.06, -0.008], W = P.map((p, i) => { const d = unit(sub(P[(i + 1) % 32], P[(i + 31) % 32])), n = ortho(d, sub(p, ctr)), a = cross(d, n); return [[1, 1], [-1, 1], [-1, -1], [1, -1]].map(([u, v]) => add(add(p, a, u * 0.0085), n, v * 0.0014)); }); W.push(W[0]); const w = new Geo(); w.loft(W, K.cuff, M.cloth, false);
+      out.pole = g.done(42); out.strap = w.done(42); } // the strap is a part of its own: it stays round the wrist while the shaft tilts in the fist
     // ---- trousers, thigh: hip at 0, knee at L
     { const g = new Geo(), L = LEN.thigh; tubeLimb(g, L, (t) => [lerp(0.098, 0.071, smooth(0, 1, t)), lerp(0.102, 0.077, smooth(0, 1, t)), 0, 0.5 + 0.9 * smooth(0.55, 1, t) + 0.8 * smooth(0.3, 0, t)], 26, 28, 2.2, 0.030, (t, a, p) => { const s = abs(((a + PI) % TAU) - PI); return s < 0.10 && t > 0.05 ? K.mustard : s < 0.42 ? K.pantsDk : t > 0.80 && sin(a) > -0.1 ? K.pantsLt : K.pants; }, M.cloth);
       // cargo pocket on the outside front
@@ -188,6 +188,10 @@
   const wrap = (a) => a - TAU * Math.round(a / TAU);
   // smooth closed track through keys [phase, x, y, z]
   const cyc = (keys, ph) => { const n = keys.length; ph = ((ph % 1) + 1) % 1; let i = 0; while (i < n - 1 && keys[i + 1][0] <= ph) i++; const a = keys[i], b = keys[(i + 1) % n], z = keys[(i + n - 1) % n], c = keys[(i + 2) % n], q = b[0] > a[0] ? b[0] - a[0] : b[0] + 1 - a[0], t = clamp((ph - a[0]) / q, 0, 1); return [1, 2, 3].map((k) => 0.5 * (2 * a[k] + (b[k] - z[k]) * t + (2 * z[k] - 5 * a[k] + 4 * b[k] - c[k]) * t * t + (3 * a[k] - z[k] - 3 * b[k] + c[k]) * t * t * t)); };
+  // turn of one hand frame [thumb, forward] into another along the shortest way (both right-handed with x = thumb x forward)
+  const quat = (a, b) => { const c = cross(a, b), t = c[0] + a[1] + b[2]; let q; if (t > 0) q = [b[1] * -1 + a[2], c[2] * -1 + b[0], c[1] - a[0], t + 1]; else if (c[0] > a[1] && c[0] > b[2]) q = [1 + c[0] - a[1] - b[2], a[0] + c[1], b[0] + c[2], a[2] - b[1]]; else if (a[1] > b[2]) q = [a[0] + c[1], 1 + a[1] - c[0] - b[2], b[1] + a[2], b[0] - c[2]]; else q = [b[0] + c[2], b[1] + a[2], 1 + b[2] - c[0] - a[1], c[1] - a[0]]; const l = hypot(...q); return q.map((v) => v / l); };
+  const slerp = (p, q, k) => { let c = p[0] * q[0] + p[1] * q[1] + p[2] * q[2] + p[3] * q[3]; const g = c < 0 ? -1 : 1; c = min(1, c * g); const o = Math.acos(c), a = o < 1e-3 ? 1 - k : sin((1 - k) * o) / sin(o), b = (o < 1e-3 ? k : sin(k * o) / sin(o)) * g, r = p.map((v, i) => v * a + q[i] * b), l = hypot(...r); return r.map((v) => v / l); };
+  const TUCK = NV.TUCK = { h: [0.076, -0.150, 0.40], hint: [0.80, -1, -0.15], roll: -0.4, pass: [0.085, 0.055, 0], off: 0.036, slide: 0.018, med: 0.03, swing: 0.8 }; // hands in front of the chin, elbows low and outside, poles back over the forearms and past the shoulders
   const PUSH = [[0, 0.30, -0.24, 0.47], [0.14, 0.27, -0.13, 0.53], [0.26, 0.28, -0.16, 0.52], [0.45, 0.31, -0.36, 0.30], [0.62, 0.35, -0.55, -0.06], [0.74, 0.36, -0.50, -0.12], [0.88, 0.34, -0.34, 0.26]];
   const PUSHD = [[0, 0.10, -0.84, -0.50], [0.14, 0.02, -0.98, 0.12], [0.26, 0.00, -0.99, 0.02], [0.45, 0.04, -0.80, -0.58], [0.62, 0.08, -0.52, -0.84], [0.74, 0.10, -0.36, -0.92], [0.88, 0.12, -0.66, -0.72]];
 
@@ -207,13 +211,13 @@
       if (last && hypot(E[0] - last[0], E[1] - last[1], E[2] - last[2]) > 4) reset();
       if (last && dt > 0) { const v = (E[1] - last[1]) / dt; jolt = lerp(jolt, clamp((v - vy) * 0.018, -0.07, 0.07), 1 - exp(-dt * 9)); vy = v; } last = E;
       // weights of the big poses, eased so that every change of mode blends
-      const W = go(S.mode, [mode === 'walk' && !p.skisOn ? 1 : 0, sat(p.sit), mode === 'fall' ? max(0.6, sat(p.fall)) : sat(p.fall), sat(p.tuck), p.air ? min(1, 0.4 + (p.airTime || 0) * 3) : 0], 11, 1, dt).map(sat), [wWalk, wSit, wFall, wTuck, wAir] = W;
+      const W = go(S.mode, [mode === 'walk' && !p.skisOn ? 1 : 0, sat(p.sit), mode === 'fall' ? max(0.6, sat(p.fall)) : sat(p.fall), sat(p.tuck), p.air ? min(1, 0.4 + (p.airTime || 0) * 3) : 0], 11, 1, dt).map(sat), [wWalk, wSit, wFall, wT0, wAir] = W, wTuck = 1 - Math.pow(1 - wT0, 1.6); // hard turns ease the tuck to about 0.7: the hands stay nearly together
       const onSnow = (1 - wWalk) * (1 - wSit), brake = max(sat(p.brake), sat(p.skid) * 0.5) * onSnow, wedge = sat(p.wedge) * onSnow, crouch = sat(p.crouch), edge = clamp(p.edge || 0, -1, 1) * onSnow * (1 - wAir * 0.7), speed = p.speed || 0;
 
       // body axes: arms follow the view a little late, the trunk belongs to the direction of travel
-      const head = p.heading === undefined ? e.yaw : p.heading, look = wrap(e.yaw - head), follow = lerp(0.62, 0.28, wSit), aim = head + clamp(look, -1.1, 1.1) * lerp(follow, 1, wWalk) ;
+      const head = p.heading === undefined ? e.yaw : p.heading, look = wrap(e.yaw - head), follow = lerp(0.62, 0.28, wSit), aim = head + clamp(look, -1.1, 1.1) * lerp(lerp(follow, 0.35, wTuck), 1, wWalk);
       if (S.yaw.init) S.yaw.x[0] = aim + wrap(S.yaw.x[0] - aim);
-      const ay = go(S.yaw, [aim], 17, 0.85, dt)[0], pt = clamp(e.pitch, -0.42, 0.35) * lerp(0.86, 0.22, wSit), ap = go(S.pitch, [pt], 17, 0.85, dt)[0], ar = go(S.roll, [(e.roll || 0) * 1.0 + edge * 0.05], 13, 0.8, dt)[0];
+      const ay = go(S.yaw, [aim], 17, 0.85, dt)[0], pt = clamp(e.pitch, -0.42, 0.35) * lerp(0.86, 0.22, wSit) * (e.pitch > 0 ? 1 - 0.65 * wTuck : 1), ap = go(S.pitch, [pt], 17, 0.85, dt)[0], ar = go(S.roll, [(e.roll || 0) * 1.0 + edge * 0.05], 13, 0.8, dt)[0];
       const A = frameYPR(ay, ap, ar), bodyYaw = lerp(head, ay, 0.35), B = frameYPR(bodyYaw, 0, (e.roll || 0) * 0.8 + edge * 0.10);
       // leaning over to look down moves the eyes in front of the collar
       const down = smooth(-0.35, -1.25, e.pitch), side = smooth(0.7, 1.5, abs(wrap(e.yaw - bodyYaw))), vf = [sin(e.yaw), 0, -cos(e.yaw)];
@@ -222,7 +226,7 @@
       // ---- feet, hips, legs
       const FF = ft.map((f) => frameYPR(f.yaw, f.pitch || 0, f.roll || 0)), sole = p.skisOn ? LEN.stand - 0.026 : 0, mid = [(ft[0].x + ft[1].x) / 2, (ft[0].y + ft[1].y) / 2, (ft[0].z + ft[1].z) / 2];
       const ank = ft.map((f, i) => at(FF[i], [f.x, f.y, f.z], 0, sole + LEN.ankle, -0.045)), reach = LEN.thigh + LEN.shin - 0.012;
-      let hx = lerp(mid[0], E[0], 0.45), hz = lerp(mid[2], E[2], 0.45), hip = [hx, E[1] - 0.70, hz]; hip = add(hip, B.F, -0.21 - 0.08 * crouch - 0.10 * wTuck + 0.05 * wWalk); hip = add(hip, B.R, edge * 0.06);
+      let hx = lerp(mid[0], E[0], 0.45), hz = lerp(mid[2], E[2], 0.45), hip = [hx, E[1] - 0.70 + 0.23 * wTuck, hz]; hip = add(hip, B.F, -0.21 - 0.08 * crouch - 0.10 * wTuck + 0.05 * wWalk); hip = add(hip, B.R, edge * 0.06);
       hip[1] = min(hip[1], max(ank[0][1], ank[1][1]) + 0.84); hip = mix3(hip, at(B, E, 0, -0.70, -0.13), wSit);
       const H = go(S.hip, sub(hip, E), 26, 1, dt); hip = add(E, H);
       for (let i = 0; i < 2; i++) { const s = i ? 1 : -1, a = ank[i]; let h = at(B, hip, s * 0.088, 0, 0); const dd = sub(h, a), l = len(dd); if (l > reach && wSit < 0.5) h = add(a, dd, reach / l);
@@ -234,8 +238,8 @@
       put('head', 'head', A.R, A.U, A.F, at(A, E, 0, -0.01, -0.07)).shadowOnly = true;
 
       // ---- hands
-      const walkPh = (p.walk || 0) * TAU, ph = p.pole || 0, sk = p.skate || 0, run = sat(p.run), wPole = go(S.push || (S.push = spring(1)), [ph > 0 || sk > 0 ? 1 : 0], 14, 1, dt)[0]; if (ph > 0) tp = ph; else if (sk > 0) tp = (sk * 2) % 1;
-      const carrying = wWalk > 0.02, grips = [], shs = [];
+      const walkPh = (p.walk || 0) * TAU, ph = p.pole || 0, sk = p.skate || 0, run = sat(p.run), wPole = go(S.push || (S.push = spring(1)), [ph > 0 || sk > 0 ? 1 - smooth(0.2, 0.6, wTuck) : 0], 14, 1, dt)[0]; if (ph > 0) tp = ph; else if (sk > 0) tp = (sk * 2) % 1;
+      const kT0 = smooth(0, 0.8, wTuck * (1 - sat(wPole)) * (1 - wFall) * (1 - wSit) * (1 - wWalk)), carrying = wWalk > 0.02, grips = [], shs = [];
       for (let i = 0; i < 2; i++) {
         const s = i ? 1 : -1, inside = edge * s; // > 0 when this hand is on the inside of the turn
         let h = [0.325, -0.252, 0.445], d = [0.16, -0.80, -0.58 - 0.10 * smooth(5, 16, speed)];
@@ -244,32 +248,42 @@
         if (wedge) h = mix3(h, [0.36, -0.28, 0.45], wedge * 0.8);
         if (brake) { h = mix3(h, [0.42, inside > 0 ? -0.25 : -0.17, inside > 0 ? 0.40 : 0.47], brake); d = mix3(d, [0.45, -0.72, -0.52], brake); }
         h = add(h, [0.0, -0.055, 0.035], crouch);
-        if (wTuck) { h = mix3(h, [0.062, -0.205, 0.46], wTuck); d = mix3(d, [0.20, -0.10, -0.98], wTuck); }
+        const hU = h; if (wTuck) { const a = abs(edge), n = min(speed, 26) / 26, arc = sin(PI * wTuck), th = add(TUCK.h, inside > 0 ? [0.022, -0.034, -0.012] : [0.012, 0.006, 0.004], a); // a turn opens the hands a little and lets the inside one drop
+          h = add(mix3(h, th, wTuck), [0, 0.012, 0.022], arc); h = add(h, [0.0016 * (0.5 + 0.5 * sin(T * 23 + 1)), 0.0022 * sin(T * 37 + i * 0.6) + 0.0016 * sin(T * 53 + i * 2.1), 0.0025 * sin(T * 19)], wTuck * n); h[1] -= clamp(p.bump || 0, -0.12, 0.12) * 0.10 * wTuck; }
+        const dU = sub(hU, h); // where the hand would be without the tuck: the start pose is aimed from there
         if (wPole > 0.01) { h = mix3(h, cyc(PUSH, tp), sat(wPole)); d = mix3(d, cyc(PUSHD, tp), sat(wPole)); }
-        if (wAir) { h = mix3(h, [0.43, -0.13 + 0.02 * sin(T * 5 + i * 2), 0.44], wAir * (1 - wTuck * 0.6)); d = mix3(d, [0.42, -0.66, -0.62], wAir); }
+        if (wAir) { h = mix3(h, [0.43, -0.13 + 0.02 * sin(T * 5 + i * 2), 0.44], wAir * (1 - wTuck * 0.75)); d = mix3(d, [0.42, -0.66, -0.62], wAir); }
         if (wWalk > 0.001) { const sw = sin(walkPh + (i ? PI : 0)); let hw, dw; if (i) { hw = [0.225, -0.275 + 0.012 * cos(walkPh * 2), 0.40]; dw = [0, -0.9, -0.4]; } else { hw = [0.29 - 0.03 * sw, -0.475 + 0.075 * max(0, sw) + run * 0.12, 0.17 + (0.17 + 0.08 * run) * sw]; dw = [0.10, -0.86, -0.48 + 0.18 * sw]; } h = mix3(h, hw, wWalk); d = mix3(d, dw, wWalk); }
         if (wSit > 0.001) { const b = sat(p.bar), hb = [0.17, lerp(-0.50, -0.415, smooth(0.35, 1, b)), lerp(0.31, 0.395, smooth(0.35, 1, b))]; const up = smooth(0.02, 0.35, b) * smooth(1, 0.65, b); hb[1] += 0.40 * up; hb[2] += 0.06 * up; hb[0] += 0.10 * up; h = mix3(h, hb, wSit); d = mix3(d, [1, -0.05, 0], wSit); }
         if (wFall > 0.001) { const q = T * 7 + i * 2.6; h = mix3(h, [0.44 + 0.08 * sin(q * 0.7), -0.08 + 0.20 * sin(q), 0.38 + 0.12 * cos(q * 1.1)], wFall); d = mix3(d, [0.6 + 0.3 * sin(q * 0.8), -0.5 + 0.5 * cos(q), -0.5], wFall); }
-        h = [h[0], h[1] - jolt * (1 - wSit) + 0.0016 * min(speed, 20) * 0.12 * sin(T * 31 + i * 1.7), h[2]];
+        h = [h[0], h[1] - jolt * (1 - wSit) * (1 - 0.45 * wTuck) + 0.0016 * min(speed, 20) * 0.12 * sin(T * 31 + i * 1.7), h[2]];
         const hs = go(S.hand[i], h, 15 - wFall * 4, 0.72, dt), ds = go(S.pole[i], d, 13, 0.62, dt), kb = smooth(0, 1, wSit), frame = { R: unit(mix3(A.R, B.R, kb)), U: unit(mix3(A.U, B.U, kb)), F: unit(mix3(A.F, B.F, kb)) };
         const g = at(frame, E, hs[0] * s, hs[1], hs[2]); let pd = unit(dirOf(frame, [ds[0] * s, ds[1], ds[2]]));
-        const sh = at(B, neck, s * 0.172, -0.075, -0.004); shs.push(sh); grips.push({ g, pd, sh, s });
+        const sh = at(B, neck, s * 0.172, -0.075, -0.004); shs.push(sh); grips.push({ g, pd, sh, s, kT: kT0, gU: wTuck ? add(g, dirOf(frame, [dU[0] * s, dU[1], dU[2]])) : g });
       }
       const lap = smooth(0.25, 0.95, wSit), sitPoles = lap > 0.5, walkPoles = wWalk > 0.5 && !sitPoles;
       grips.forEach((q, i) => {
-        let { g, pd, sh, s } = q;
-        if (!sitPoles && !walkPoles || (walkPoles && !i)) { // keep the pole tip out of the snow
-          const tip = add(g, pd, LEN.pole), gy = ground(tip[0], tip[2], mid[1]) + 0.012, plant = wPole > 0.5 && tp > 0.12 && tp < 0.6; if (tip[1] < gy && !p.air) { const need = clamp((g[1] - gy) / LEN.pole, -0.2, 1), hv = unit([pd[0], 0, pd[2]]), c = sqrt(max(0, 1 - need * need)); pd = [hv[0] * c, -need, hv[2] * c]; if (plant && tip[1] > gy - 0.04) pd = q.pd; } }
+        let { g, pd, sh, s, kT } = q;
+        const clear = (pd, raw) => { // keep the pole tip out of the snow
+          const tip = add(g, pd, LEN.pole), gy = ground(tip[0], tip[2], mid[1]) + 0.012, plant = wPole > 0.5 && tp > 0.12 && tp < 0.6; if (tip[1] < gy && !p.air) { const need = clamp((g[1] - gy) / LEN.pole, -0.2, 1), hv = unit([pd[0], 0, pd[2]]), c = sqrt(max(0, 1 - need * need)); if (!(plant && tip[1] > gy - 0.04)) pd = [hv[0] * c, -need, hv[2] * c]; } return pd; };
+        if (!sitPoles && !walkPoles || (walkPoles && !i)) pd = clear(pd);
         // fist: thumb side opposite the shaft; hand, wrist and forearm solved together
-        let thumb = pd.map((v) => -v), aimF = unit(sub(g, add(sh, B.U, -0.20))), barGrip = wSit; if (barGrip > 0.5) thumb = unit(add(B.R.map((v) => -v * s), B.U, 0.12)); else if (walkPoles && i) thumb = unit(add(A.U.map((v) => v * 0.55), A.R, -0.75));
+        let thumb = pd.map((v) => -v), aimF = unit(sub(q.gU, add(sh, B.U, -0.20))), barGrip = wSit; if (barGrip > 0.5) thumb = unit(add(B.R.map((v) => -v * s), B.U, 0.12)); else if (walkPoles && i) thumb = unit(add(A.U.map((v) => v * 0.55), A.R, -0.75));
         let zf = ortho(thumb, add(aimF, A.U, barGrip > 0.5 ? -0.35 : 0.05)), xf = cross(thumb, zf); const outw = barGrip > 0.5 ? B.U : add(A.R.map((v) => v * s), A.U, 0.3); if (dot(xf, outw) < 0) xf = xf.map((v) => -v);
-        const wrist = add(g, zf, -LEN.fist), hint = add(add(B.R.map((v) => v * s * (0.55 + 0.5 * wTuck * -0.4 + brake * 0.3 + wAir * 0.3)), B.U, -1), B.F, -0.25), el = joint(sh, wrist, LEN.upper, LEN.fore, hint);
+        // tuck: the hand carries straight on from the forearm and the shaft lies slantwise in the fist. Turned in from the pose above along the shortest way
+        let eT = null, c0 = g;
+        if (kT > 0.0005) {
+          const hT = add(add(B.R.map((v) => v * s * TUCK.hint[0]), B.U, TUCK.hint[1]), B.F, TUCK.hint[2]); eT = joint(sh, g, LEN.upper, LEN.fore + LEN.fist, hT); const zT = unit(sub(g, eT)), yT = ortho(zT, add(B.U.map((v) => v * cos(TUCK.roll)), B.R, -s * sin(TUCK.roll)));
+          const [x, y, z, w] = slerp(quat(thumb, zf), quat(yT, zT), kT); thumb = [2 * (x * y - z * w), 1 - 2 * (x * x + z * z), 2 * (y * z + x * w)]; zf = [2 * (x * z + y * w), 2 * (y * z - x * w), 1 - 2 * (x * x + y * y)]; xf = cross(thumb, zf).map((v) => v * -s);
+          const past = at(B, sh, s * TUCK.pass[0], TUCK.pass[1], TUCK.pass[2]), lift = ortho(unit(sub(past, g)), B.U), c1 = add(add(g, lift, TUCK.off), B.R, -s * TUCK.med), pT = unit(sub(past, c1)); pd = clear(unit(add(mix3(pd, pT, kT), B.R, s * TUCK.swing * sin(PI * kT * sqrt(kT))))); c0 = add(add(add(g, lift, TUCK.off * kT), B.R, s * (0.014 * sin(PI * kT) - TUCK.med * kT)), pd, TUCK.slide * kT);
+        }
+        const wrist = add(g, zf, -LEN.fist), hint = add(add(B.R.map((v) => v * s * (0.55 + 0.5 * wTuck * -0.4 + brake * 0.3 + wAir * 0.3)), B.U, -1), B.F, -0.25), el = joint(sh, wrist, LEN.upper, LEN.fore, eT ? mix3(unit(hint), unit(sub(eT, sh)), kT) : hint);
         const zu = unit(sub(el, sh)), yu = ortho(zu, add(B.U, B.R, s * 0.4)), xu = cross(yu, zu), zl = unit(sub(wrist, el)), yl = ortho(zl, add(thumb, xf, 0.2)), xl = cross(yl, zl);
         put('upper', 'upper' + i, xu, yu, zu, sh, len(sub(el, sh)) / LEN.upper, dot(xu, B.R) * s > 0 ? 1 : -1); put('fore', 'fore' + i, xl, yl, zl, el, len(sub(wrist, el)) / LEN.fore, dot(xl, xf) > 0 ? 1 : -1); put('glove', 'glove' + i, xf, thumb, zf, g);
         if (!walkPoles) { // in the hand, or (sitting) both across the thighs with the grips to the right
-          let c = g, d = pd, x = xf, y = zf; if (lap > 0.001) { c = mix3(g, at(B, hip, 0.30 - i * 0.05, 0.165 + i * 0.004, 0.27 + i * 0.040), lap); d = unit(mix3(pd, unit(dirOf(B, [-1, 0.015 - 0.03 * i, 0.03 + 0.06 * i])), lap)); y = ortho(d, mix3(zf, B.U, lap)); x = cross(y, d); if (dot(x, lap < 0.5 ? xf : B.F) < 0) x = x.map((v) => -v); }
-          put('pole', 'pole' + i, x, y, d, c); }
-        if (walkPoles && !i) { const y = zf; put('pole', 'pole0', xf, y, pd, g); const p2 = unit(add(pd, xf, 0.05)); put('pole', 'pole1', xf.map((v) => -v), y, p2, add(add(g, xf, 0.012), pd, -0.03)); }
+          let c = c0, d = pd, x = xf, y = zf; if (eT) { y = ortho(d, mix3(zf, thumb.map((v) => -v), kT)); x = cross(y, d).map((v) => v * -s); } if (lap > 0.001) { c = mix3(g, at(B, hip, 0.30 - i * 0.05, 0.165 + i * 0.004, 0.27 + i * 0.040), lap); d = unit(mix3(pd, unit(dirOf(B, [-1, 0.015 - 0.03 * i, 0.03 + 0.06 * i])), lap)); y = ortho(d, mix3(zf, B.U, lap)); x = cross(y, d); if (dot(x, lap < 0.5 ? xf : B.F) < 0) x = x.map((v) => -v); }
+          put('pole', 'pole' + i, x, y, d, c); if (eT) put('strap', 'strap' + i, xf, zf, thumb.map((v) => -v), g); else put('strap', 'strap' + i, x, y, d, c); }
+        if (walkPoles && !i) { const y = zf; put('pole', 'pole0', xf, y, pd, g); put('strap', 'strap0', xf, y, pd, g); const p2 = unit(add(pd, xf, 0.05)); for (const m of ['pole', 'strap']) put(m, m + 1, xf.map((v) => -v), y, p2, add(add(g, xf, 0.012), pd, -0.03)); }
       });
       if (carrying && !p.skisOn) { // pair of skis on the right shoulder, bases together, tips ahead
         const hand = grips[1].g, z = unit(add(at(A, [0, 0, 0], -0.03, -0.30, 1), [0, 0, 0])), x = ortho(z, A.R), c = add(add(hand, z, -0.60), x, 0.004);
