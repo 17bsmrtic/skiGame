@@ -57,7 +57,7 @@
   // everything is optional. test = { ctx (an OfflineAudioContext), seed } renders the same sound every time
   NV.createAudio = (world, engine, models, test) => {
     let ctx = null, broken = false, muted = false, g = null, noise = null, idle = 0, time = 0, bar = 0, stepSide = 1, gust = 0.5, gustTo = 0.5;
-    let place = null, mix = null, env = 0, blow = 0.4, blowTo = 0.4, hush = 0, stationAt = 0, last = null, lineV = 0, gripped = 2, gripWait = 0, whoosh = 0, bird = 25, clink = 3, car = 0, carTo = 0, seed = ((test && test.seed) || 1) >>> 0;
+    let place = null, mix = null, env = 0, blow = 0.4, blowTo = 0.4, hush = 0, stationAt = 0, last = null, lineV = 0, gripped = 2, gripWait = 0, whoosh = 0, bird = 25, clink = 3, car = 0, carTo = 0, seed = ((test && test.seed) || 1) >>> 0, folk = null, demoTill = 0;
     const rnd = test ? () => { seed = (seed + 0x6d2b79f5) | 0; let t = Math.imul(seed ^ (seed >>> 15), 1 | seed); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; } : Math.random;
     const live = () => !!test || ctx.state === 'running';
     try { muted = localStorage.getItem(KEY) === '1'; } catch (_) { /* storage blocked */ }
@@ -128,6 +128,7 @@
       for (const [f, v, type] of [[49, 0.5, 'triangle'], [98.6, 0.32, 'sine'], [147.4, 0.16, 'triangle']]) { const o = node('Oscillator', { frequency: f, type }), a = node('Gain', { gain: v }); chain(o, a, low); o.start(); g.motor.push([o, f]); }
       chain(low, g.hum, g.master);
       g.wheels = hiss(0.8, bq('bandpass', 330, 2.5));                           // bullwheel and tires
+      try { if (NV.npcVoice) folk = createFolk(NV.npcVoice(ctx, g.master, noise, !!test)); } catch (e) { folk = null; console.warn('Voices are off:', e.message || e); }
       try { buildPlace(bq); } catch (e) { place = null; console.warn('Mountain sounds are off:', e.message || e); }
     }
 
@@ -168,7 +169,7 @@
       to(g.master.gain, on ? LEVEL : 0, on ? 0.4 : 0.12);
       idle = on ? 0 : idle + dt;
       if (!on) last = null;
-      if (test) { if (!on) return; } else if (idle > 2 && ctx.state === 'running') ctx.suspend(); // no reason to keep the sound card busy while flying
+      if (test) { if (!on) return; } else if (idle > 2 && ctx.state === 'running' && ctx.currentTime > demoTill) ctx.suspend(); // no reason to keep the sound card busy while flying
       if (!on) return;
       if (!test && ctx.state === 'suspended' && !document.hidden) ctx.resume();
       time += dt;
@@ -199,6 +200,8 @@
       const pitch = 1 + (rate - 1) * 0.09;
       to(g.hum.gain, 0.1 * near, 0.15); level('wheels', 0.08 * near, 0.15); for (const [o, f] of g.motor) to(o.frequency, f * pitch, 0.3);
       level('cable', riding * (E && E.riding ? 0.07 : 0.14), 0.25); to(g.cable.filters[0].frequency, 130 + 45 * rate, 0.3);
+
+      if (folk) try { folk.update(skier, eye, dt, opts); } catch (e) { folk = null; console.warn('Voices are off:', e.message || e); }
 
       const b = p.bar || 0; // safety bar meets its stop at either end
       if ((b >= 0.95 && bar < 0.95) || (b <= 0.05 && bar > 0.05)) clunk(0.5);
@@ -292,6 +295,85 @@
     }
     function crunch(k, pan) { for (let i = 0; i < 4; i++) burst(i * 0.021 + rnd() * 0.008, 'bandpass', 1500 + rnd() * 1500 - i * 220, 1.2, k * (0.26 - i * 0.045), 0.045, pan); burst(0, 'lowpass', 220, 0.7, k * 0.28, 0.07, pan); }
 
+    // ---- other people. Nothing here is heard, or even connected, until there is somebody to hear
+    // the player speaks with a middling voice; prio decides who is heard when everybody shouts at once
+    const SELF = { kind: 'teen' }, PRIO = { oof: 5, ow: 5, sorry: 3, whoa: 3, hey: 2, wheee: 2, whee: 2, cheer: 1.5, woo: 1.5, laugh: 1, chat: 0, chatter: 0 }, LOUD = { oof: 1, ow: 0.85, whoa: 0.8, wheee: 0.7, whee: 0.7, sorry: 0.7, hey: 0.75, cheer: 0.7, woo: 0.7, laugh: 0.5, chat: 0.42, chatter: 0.42 };
+    function createFolk(voice) {
+      const says = [], H = { d: 0, pan: 0, gain: 0, low: 0 }, pals = [], best = [], me = { x: 0, y: 0, z: 0, vx: 0, vz: 0, on: false };
+      let look = 0, talkAt = 0.8, selfAt = -9, fx = 0, night = false, turn = 0, wasFall = false;
+      function hear(x, y, z, ear) { // how something over there reaches the ears
+        const dx = x - ear.x, dy = (isFinite(y) ? y : ear.y) - ear.y, dz = z - ear.z, d = Math.hypot(dx, dy, dz), yaw = ear.yaw || 0, r = Math.max(d, 1.6), ahead = (dx * Math.sin(yaw) - dz * Math.cos(yaw)) / r;
+        H.d = d; H.pan = clamp((dx * Math.cos(yaw) + dz * Math.sin(yaw)) / r, -1, 1) * 0.75; H.gain = 1 / (1 + Math.pow(d / 5, 1.5)); H.low = 16000 / (1 + d / 22) * (ahead < 0 ? 1 + 0.35 * ahead : 1); return H;
+      }
+      function speak(kind, who, gain, pan, prio, o) { // six voices at most: the nearest and the most urgent win
+        const now = ctx.currentTime, score = prio + clamp(gain, 0, 1); if (gain < 0.004) return null;
+        for (let i = says.length - 1; i >= 0; i--) if (says[i].end < now) says.splice(i, 1);
+        if (says.length >= 6) { let k = 0; for (let i = 1; i < says.length; i++) if (says[i].score < says[k].score) k = i; if (says[k].score >= score) return null; says[k].h.stop(); says.splice(k, 1); }
+        const h = voice.say(kind, who, gain, pan, (++turn * 2654435761) >>> 0, o); if (h) says.push({ h, score, end: h.end, kind }); return h;
+      }
+      function self(force) { if (time - selfAt < 1.6) return; selfAt = time; speak('oof', SELF, 0.62, 0, 9, { force, delay: 0.1, lowpass: 7000 }); } // out of your own chest, just after theirs
+      const byYou = (n) => !!(n && n.fall && n.fall.who === 'player' && !(n.fall.t > 0.6));
+      function tick(k, pan) { if (fx > 5 || k < 0.03) return; fx += 1; tone(0, 2350, 2200, 0.035 * k, 0.05, pan); burst(0, 'bandpass', 2900, 2, 0.12 * k, 0.03, pan); }
+      const glide = (n) => { // how loud their skis are
+        const k = n.sk || {}, v = n.v || 0, run = Math.pow(clamp(v / 14, 0, 1), 0.8);
+        return n.air ? 0 : n.mode === 'fall' ? 0.5 * clamp(v / 6, 0, 1) : n.mode === 'ski' ? 0.3 * run + 0.5 * Math.max(k.skid || 0, 0.8 * (k.brake || 0)) * Math.sqrt(run) + 0.24 * (k.wedge || 0) * clamp(v / 3, 0, 1) + 0.25 * (k.carve || 0) * Math.abs(k.edge || 0) * run : 0;
+      };
+      return { voice,
+        event(e, ear) {
+          if (!e || !ear || !isFinite(e.x) || !isFinite(e.z)) return;
+          const n = e.npc || null, who = (n && n.p && n.p.voice) || (e.voice) || SELF, f = clamp(e.force === undefined ? 0.6 : e.force, 0, 1), h = hear(e.x, e.y, e.z, ear), gain = h.gain, pan = h.pan, o = { force: f, lowpass: h.low, delay: h.d / 343 };
+          if (e.type in PRIO) {
+            const chat = !PRIO[e.type]; speak(e.type, who, LOUD[e.type] * gain * (chat && night ? 0.6 : 1), pan, PRIO[e.type], o);
+            if (e.type === 'oof') { if (gain * f > 0.02) voice.thump(0.75 * f * gain, pan, o); if (e.player || byYou(n)) self(f); }
+            return;
+          }
+          if (fx > 6 || gain < 0.02) return; fx += 1;
+          switch (e.type) {
+            case 'crash': voice.thump((0.35 + 0.55 * f) * gain, pan, o); burst(o.delay, 'bandpass', 1500, 0.6, (0.12 + 0.3 * f) * gain, 0.32, pan); if (e.player || byYou(n)) self(f); break; // powder flying
+            case 'fall': burst(o.delay, 'lowpass', 1300, 0.6, 0.35 * gain, 0.4, pan); break;
+            case 'swish': if (!pals.some((q) => q.n === n && n)) burst(o.delay, 'bandpass', 1500, 0.7, 0.3 * gain * (0.4 + 0.6 * f), 0.35, pan); break;
+            case 'pole': fx -= 1; tick(gain * (0.5 + 0.5 * f), pan); break;
+            case 'load': tone(o.delay, 150, 95, 0.12 * gain, 0.1, pan); burst(o.delay, 'bandpass', 800, 1, 0.12 * gain, 0.06, pan); break; // sitting down on the bench
+            case 'unload': burst(o.delay, 'bandpass', 1600, 0.8, 0.14 * gain, 0.18, pan); break;
+            default: fx -= 1;
+          }
+        },
+        update(skier, ear, dt, opts) {
+          fx = Math.max(0, fx - dt * 14); night = !!opts && opts.time === 'night';
+          const crowd = (opts && opts.crowd) || (NV.app && NV.app.crowd), list = (crowd && crowd.level !== 'off' && crowd.list) || null;
+          if (!list || !list.length) { for (let i = 0; i < pals.length; i++) level('pal' + i, 0, 0.1); return; }
+          const fell = skier.mode === 'fall'; if (fell && !wasFall) for (const n of list) if (byYou(n) && Math.hypot(n.x - ear.x, n.z - ear.z) < 6) { self(n.fall.force || 0.6); break; } wasFall = fell; // however it was reported: you went down together
+          if (me.on && dt > 0) { const k = 1 - Math.exp(-dt * 8); me.vx += (clamp((ear.x - me.x) / dt, -40, 40) - me.vx) * k; me.vz += (clamp((ear.z - me.z) / dt, -40, 40) - me.vz) * k; } me.x = ear.x; me.y = ear.y; me.z = ear.z; me.on = true;
+
+          if ((look -= dt) <= 0) { // who is close: three pairs of skis and the people standing about talking
+            look = 0.1; best.length = 0; let talk = 0, chosen = null;
+            for (let i = 0; i < list.length; i++) {
+              const n = list[i], dx = n.x - ear.x, dz = n.z - ear.z, dd = dx * dx + dz * dz; if (dd > 1300 || Math.abs(n.y - ear.y) > 30) continue;
+              const m = n.mode;
+              if (m === 'ski' || m === 'fall') { const s = glide(n) / (1 + Math.pow(dd / 25, 0.75)); if (s > 0.004) { let k = best.length; while (k > 0 && best[k - 1].s < s) k--; if (k < 3) { best.splice(k, 0, { n, s }); if (best.length > 3) best.length = 3; } } }
+              else if (dd < 600 && (m === 'queue' || m === 'stand' || (m === 'lift' && dd < 14))) { const w = (m === 'lift' ? 0.25 : 1) / (1 + dd / 60); talk += w; if (rnd() * talk < w) chosen = n; }
+            }
+            talkAt -= 0.1 * Math.min(2.2, talk) * (night ? 0.55 : 1);
+            if (chosen && talkAt <= 0) { talkAt = 0.9 + 1.5 * rnd(); let busy = 0; for (const q of says) if (q.end > ctx.currentTime && (q.kind === 'chat' || q.kind === 'laugh')) busy++;
+              if (busy < 3) { const h = hear(chosen.x, chosen.y + 1.3, chosen.z, ear), k = rnd() < 0.09 ? 'laugh' : 'chat'; speak(k, chosen.p && chosen.p.voice, LOUD[k] * h.gain * (night ? 0.6 : 1), h.pan, 0, { lowpass: Math.min(h.low, 3600) }); } }
+            for (const b of best) if (!pals.some((q) => q.n === b.n)) {
+              let q = pals.find((c) => !c.n || !best.some((a) => a.n === c.n));
+              if (!q && pals.length < 3) { q = { n: null, pole: 0 }; g['pal' + pals.length] = hiss([1.03, 0.89, 1.17][pals.length], node('BiquadFilter', { type: 'bandpass', frequency: 1800, Q: 0.7 }), node('BiquadFilter', { type: 'lowpass', frequency: 6000, Q: 0.7 })); pals.push(q); }
+              if (q) { q.n = b.n; q.pole = (b.n.sk && b.n.sk.pole) || 0; }
+            }
+          }
+          for (let i = 0; i < pals.length; i++) {
+            const q = pals[i], n = q.n, v = g['pal' + i]; if (!n) continue; const loud = glide(n), h = hear(n.x, n.y, n.z, ear), k = n.sk || {}; if (h.d > 40) { level('pal' + i, 0, 0.08); q.n = null; continue; }
+            const ux = (n.x - ear.x) / Math.max(1, h.d), uz = (n.z - ear.z) / Math.max(1, h.d), rx = (n.vx || 0) - me.vx, rz = (n.vz || 0) - me.vz, rel = Math.hypot(rx, rz), bend = clamp(1 - 2.2 * (rx * ux + rz * uz) / 343, 0.82, 1.2); // coming towards you: up a little, going away: down
+            const low = Math.max(k.wedge || 0, k.skid || 0, n.mode === 'fall' ? 1 : 0), size = clamp(1.7 / ((n.p && n.p.h) || 1.7), 0.9, 1.5);
+            level('pal' + i, 0.75 * loud * h.gain * (1 + 0.8 * smooth(3, 10, rel) * smooth(9, 2, h.d)) * (1 + 0.14 * Math.sin(time * 43 + i * 2) * (k.wedge || 0)), 0.045);
+            to(v.src.playbackRate, [1.03, 0.89, 1.17][i] * bend, 0.06); to(v.filters[0].frequency, (2300 + 90 * Math.min(20, n.v || 0) - 1300 * clamp(low, 0, 1)) * Math.sqrt(size) * bend, 0.07); to(v.filters[1].frequency, Math.min(7000, h.low), 0.1); to(v.pan.pan, h.pan, 0.05);
+            const pole = k.pole || 0; if (pole > 0 && (q.pole <= 0 || pole < q.pole - 0.5)) tick(h.gain * 0.9, h.pan); q.pole = pole;
+          }
+        } };
+    }
+    const crowdHeard = (e, ear) => { if (broken || !ctx || !g || !folk || muted || idle > 0 || !live()) return; try { if (Array.isArray(e)) for (const q of e) folk.event(q, ear); else folk.event(e, ear); } catch (err) { folk = null; console.warn('Voices are off:', err.message || err); } };
+
     const event = guard((e) => {
       if (!ctx || !g || !live() || !e) return;
       const f = clamp(e.force === undefined ? 0.6 : e.force, 0, 1);
@@ -317,6 +399,8 @@
 
     return {
       start, update, event,
+      crowd: crowdHeard, // (event or events of NV.createCrowd, listener { x, y, z, yaw })
+      voiceDemo() { start(); if (!folk) return null; const rows = folk.voice.demo(g.out); demoTill = ctx.currentTime + rows.seconds; return rows; }, // every voice in order, for a listen
       setMuted(m) {
         muted = !!m;
         try { localStorage.setItem(KEY, muted ? '1' : '0'); } catch (_) { /* storage blocked */ }

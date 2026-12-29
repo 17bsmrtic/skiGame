@@ -21,12 +21,16 @@ Press **Ski** (or G). At Nashoba you start on foot by the lodge, facing the Ward
 
 Esc pauses, M mutes, G goes back to flying. Pick a run from Trails to start at its top.
 
+## Other skiers
+Both mountains have people on them (130 at Nashoba, 260 at Attitash): adults, seniors, teens, ski school classes, snowboarders, and small kids who go slowly in a pizza. They queue, ride the chairs (you may share one), ski down and go again. Run into somebody and you both wipe out, with an oof. Options has **Skiers: Off / Few / Many**. The game drops to fewer people by itself on a slow computer.
+
 ## Status
 This version is JavaScript and WebGL2. **It contains no Bloodlang yet.** `web/src/engine.js` (terrain, trees, flight) and `web/src/ski.js` (skiing, walking, lifts) are written as separate pieces so Blood WebAssembly modules can replace them.
 
 ## Folders
 - `dist/skigame.html` the finished single-file game (`dist/nashoba.html` is the older Nashoba-only version)
 - `web/src/` source: `menu.js` mountain menu, `sites.js` what differs per mountain, `engine.js` terrain and flight, `lifts.js` how chairs move, `ski.js` skiing, walking and riding, `body.js` the first-person skier, `models.js` lifts and buildings, `base_attitash.js` and `base_bearpeak.js` the two Attitash bases, `trees.js`, `horizon.js` the real White Mountains, `renderer.js` drawing, `audio.js` sound, `app.js` controls and screens
+- `web/src/crowd.js` the other skiers, with `npc_types.js` who they are, `npc_routes.js` where they go, `npc_lift.js` queues and chairs, `npc_ai.js` how they ski, `npc_crash.js` wipeouts, `npc_body.js` and `npc_pose.js` how they look and move, `npc_voice.js` the voices
 - `data/nashoba`, `data/attitash` terrain, trees, trails, lifts and buildings
 - `tools/build.py` repacks the game after an edit (`python tools/build.py`)
 - `tools/prep_*.py` made the data, `tools/make_previews.py` the menu paintings

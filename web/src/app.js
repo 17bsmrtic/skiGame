@@ -23,7 +23,7 @@
     attitash: { split: 1580, peaks: [{ name: 'Attitash' }, { name: 'Bear Peak', west: true }], far: [['Mt. Washington', 6288, -3025, -20633], ['Mt. Adams', 5793, -2003, -26161], ['Mt. Jefferson', 5712, -4056, -24332], ['Carter Dome', 4832, 6885, -19985], ['Mt. Carrigain', 4700, -15213, -1230], ['Mt. Willey', 4285, -12747, -11239],
       ['Kearsarge North', 3268, 13121, -1859], ['North Moat Mountain', 3196, 3375, 4898], ['Mt. Chocorua', 3490, -1602, 14652], ['Mt. Passaconaway', 4043, -10250, 14277], ['Mt. Tripyramid', 4180, -15164, 12088]] },
   };
-  let world, engine, renderer, skier = null, body = null, audio = null, cam, labelsOn = true, speed = SMALL.speed, clock = 0, running = false, failed = false;
+  let world, engine, renderer, skier = null, body = null, audio = null, crowd = null, cam, labelsOn = true, speed = SMALL.speed, clock = 0, running = false, failed = false;
   let auto = null; // scripted camera move: { kind: 'goto' | 'tour' | 'ski', update(dt) -> finished }
 
   // ---------------------------------------------------------------- loading
@@ -86,6 +86,17 @@
     } catch (e) { return false; }
   }
 
+  // ---------------------------------------------------------------- full screen (V works on the mountain menu too)
+  function toggleFull() {
+    const lost = () => note('Full screen isn\u2019t available here');
+    try { const p = document.fullscreenElement ? document.exitFullscreen() : root.requestFullscreen({ navigationUI: 'hide' }); if (p && p.catch) p.catch(lost); } catch (_) { lost(); }
+  }
+  if (document.fullscreenEnabled) {
+    for (const id of ['full', 'fullSmall']) { $(id).hidden = false; $(id).onclick = toggleFull; }
+    addEventListener('keydown', (e) => { if (e.code === 'KeyV' && !e.repeat && !e.ctrlKey && !e.metaKey && !e.altKey && !/^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName || '')) toggleFull(); });
+    document.addEventListener('fullscreenchange', () => { const on = !!document.fullscreenElement; $('full').setAttribute('aria-pressed', on); $('full').title = (on ? 'Leave full screen' : 'Full screen') + ' (V)'; });
+  }
+
   async function start() {
     if (!hasWebGL2()) return fail('This browser can’t draw the mountain', 'The page needs WebGL 2. Update your browser, or turn on hardware acceleration in its settings, then reload.');
     if (typeof DecompressionStream === 'undefined') return fail('This browser is too old', 'The terrain can’t be unpacked here. Use Chrome 80, Safari 16.4, Firefox 113 or anything newer.');
@@ -101,13 +112,14 @@
       if (NV.createSkier && NV.createBody) { skier = NV.createSkier(world, engine, models); body = NV.createBody(); }
       if (NV.createAudio) audio = NV.createAudio(world, engine, models);
       $('ski').hidden = !skier;
+      if (NV.createCrowd) { progress(0.8, 'Waking up the skiers'); await paint(); wakeCrowd(models); }
       progress(0.85, 'Drawing the map'); await paint();
       buildMap(); buildSkyline(); buildPlaces(); buildSigns(models.labels || []); buildTour();
-      setCam(overview());
+      setCam(overview()); stepCrowd(1e-3);
       progress(0.95, 'Taking the first look'); await paint();
       bindInput(); syncButtons(); resize();
       renderOnce();
-      NV.app = { renderer, engine, setView, setTime, renderOnce, startSki, stopSki, toMountains, world, skier, body, audio, tick: tickSki, get mode() { return mode; }, get tour() { return tour; } };
+      NV.app = { renderer, engine, setView, setTime, renderOnce, startSki, stopSki, toMountains, world, skier, body, audio, tick: tickSki, get crowd() { return crowd; }, setSkiers, liveCrowd(dt = 1 / 60) { clock += dt; stepCrowd(dt); },  get mode() { return mode; }, get tour() { return tour; } };
       progress(1); $('load').hidden = true; closeMenu();
       canvas.focus({ preventScroll: true });
       if (!still) { running = true; last = performance.now(); requestAnimationFrame(frame); }
@@ -310,6 +322,7 @@
     document.querySelectorAll('#tools [data-time]').forEach((b) => b.setAttribute('aria-pressed', b.dataset.time === opts.time));
     document.querySelectorAll('[data-quality]').forEach((b) => b.setAttribute('aria-pressed', b.dataset.quality === opts.quality));
     document.querySelectorAll('[data-opt]').forEach((b) => b.setAttribute('aria-pressed', b.dataset.opt === 'labels' ? labelsOn : opts[b.dataset.opt]));
+    document.querySelectorAll('[data-crowd]').forEach((b) => b.setAttribute('aria-pressed', b.dataset.crowd === crowdLevel));
     $('sound').setAttribute('aria-pressed', !!audio && !audio.muted);
     dirty = true; if (still && NV.app) renderOnce();
   }
@@ -326,9 +339,44 @@
   }
   const narrow = () => innerWidth <= 620;
 
-  function toggleSound() { if (!audio) return; audio.start(); audio.setMuted(!audio.muted); syncButtons(); note(audio.muted ? 'Sound off' : 'Sound on'); }
+  let soundOn = false; // true once a press or click has started the sound
+  function startSound() { if (audio) { audio.start(); soundOn = true; } }
+  function toggleSound() { if (!audio) return; startSound(); audio.setMuted(!audio.muted); syncButtons(); note(audio.muted ? 'Sound off' : 'Sound on'); }
   let userQuality = false;
   function setQuality(q) { opts.quality = q; renderer.resize(); syncButtons(); }
+
+  // ---------------------------------------------------------------- the other skiers
+  let crowdLevel = 'normal', userCrowd = false; // 'off', 'quiet' (Few) or 'normal' (Many)
+  const people = () => (crowd && crowdLevel !== 'off' ? crowd : null);
+  let crowdFell = false;
+  function loseCrowd(e) { console.error('The other skiers went home:', e); crowd = null; $('crowdSet').hidden = true; dirty = true; } // the mountain works without them
+  function wakeCrowd(models) {
+    const was = keep('skigame.skiers'); if (/^(off|quiet|normal)$/.test(was)) { crowdLevel = was; userCrowd = true; }
+    try { crowd = NV.createCrowd(world, engine, models, skier); crowd.setLevel(crowdLevel); $('crowdSet').hidden = false; } catch (e) { loseCrowd(e); }
+  }
+  function setSkiers(level) { crowdLevel = level; if (crowd) try { crowd.setLevel(level); crowd.events.length = 0; } catch (e) { loseCrowd(e); } stepCrowd(1e-3); syncButtons(); } // the tiny step fills the hill at once, also when the clock stands still
+  function stepCrowd(dt) { // dt on the clock that moves the chairs
+    const c = people(); if (!c || !(dt > 0)) return;
+    try {
+      const ear = mode === 'ski' ? skier.eye : cam, hits = c.stats.hits; c.step(dt, clock);
+      if (mode === 'ski' && c.stats.hits > hits) bumped(c.list);
+      if (c.events.length) for (const e of c.events.splice(0)) { // read at once: the crowd reuses these
+        if (audio && audio.crowd && soundOn && (mode === 'ski' || Math.hypot(e.x - ear.x, e.y - ear.y, e.z - ear.z) < 70)) audio.crowd(e, ear);
+      }
+    } catch (e) { // once: send everybody back to the start; twice: the mountain goes on without them
+      if (crowdFell || !c.reset) return loseCrowd(e); crowdFell = true; console.warn('The other skiers start over:', e); try { c.reset(); c.events.length = 0; } catch (e2) { loseCrowd(e2); }
+    }
+  }
+  const OOF = { grown: ['Oof! You took out a skier.', 'Oof! Snow down the neck for two.', 'Whoops! That one came out of nowhere.', 'Oof! Two skiers, one snowball.', 'Yard sale! Everybody is fine.', 'Oof! Nice to meet you too.', 'Whoops! Hugs are for the lodge.'],
+    kid: ['Oof! Watch out for the little ones.', 'Oof! That pizza had the right of way.', 'Whoops! Small skier, big bump.', 'Oof! The little one wants a rematch.', 'Whoops! Hot chocolate is on you.', 'Oof! They bounce back fast at that size.'] };
+  let lastOof = '', oofAt = -1e9; // on the skiing clock
+  function bumped(all) { // you ran into somebody: a word about it if they went down
+    let npc = null, near = 6; for (const n of all) { const d = Math.hypot(n.x - skier.eye.x, n.z - skier.eye.z); if (n.mode === 'fall' && d < near) { near = d; npc = n; } }
+    if (!npc || simTime - oofAt < 4) return; oofAt = simTime; // a pile-up counts once
+    if (run && (skier.mode === 'fall' || skier.events.some((e) => e.type === 'fall'))) run.bumps = (run.bumps || 0) + 1;
+    const list = OOF[npc.type === 'kid' ? 'kid' : 'grown'].filter((s) => s !== lastOof);
+    lastOof = list[Math.floor(Math.random() * list.length)]; hintGap = Math.max(hintGap, 4); note(lastOof, false, 2800);
+  }
 
   // ---------------------------------------------------------------- places
   let currentPlace = null, wholeRow = null;
@@ -465,7 +513,8 @@
   function drawMap() {
     if ($('map').hidden) return;
     const heading = mode === 'ski' && skier.pose ? skier.pose.heading : cam.yaw;
-    const key = [cam.x.toFixed(1), cam.y.toFixed(1), cam.z.toFixed(1), cam.yaw.toFixed(2), heading.toFixed(2)].join();
+    const dots = SPAN <= 700 ? people() : null; // from high up they would only be clutter
+    const key = [cam.x.toFixed(1), cam.y.toFixed(1), cam.z.toFixed(1), cam.yaw.toFixed(2), heading.toFixed(2), dots ? Math.floor(clock * 4) : ''].join();
     if (key === lastDraw && !dirty) return;
     lastDraw = key;
     const c = $('map'), w = c.clientWidth, g = hiDPI(c, w, w), k = w / SPAN, night = opts.time === 'night';
@@ -473,6 +522,10 @@
     g.imageSmoothingQuality = 'high';
     const r = set.mapScale; g.drawImage(mapBase, mapView.x * r, mapView.z * r, SPAN * r, SPAN * r, 0, 0, w, w);
     if (night) { g.globalCompositeOperation = 'multiply'; g.fillStyle = '#b4c3cf'; g.fillRect(0, 0, w, w); g.globalCompositeOperation = 'source-over'; }
+    if (dots) { // everybody else, as small as poppy seeds
+      g.beginPath(); for (const n of dots.list) { const x = (n.x - mapView.x) * k, y = (n.z - mapView.z) * k; if (x > 0 && y > 0 && x < w && y < w) { g.moveTo(x + 1.3, y); g.arc(x, y, 1.3, 0, TAU); } }
+      g.strokeStyle = 'rgba(255,255,255,.75)'; g.lineWidth = 1.4; g.stroke(); g.fillStyle = 'rgba(21,38,44,.85)'; g.fill();
+    }
     g.save(); g.translate(clamp((cam.x - mapView.x) * k, 8, w - 8), clamp((cam.z - mapView.z) * k, 8, w - 8)); g.save(); g.rotate(cam.yaw);
     const fan = Math.min(0.95, Math.atan(HALF_FOV * innerWidth / innerHeight));
     g.beginPath(); g.moveTo(0, 0); g.arc(0, 0, 40, -Math.PI / 2 - fan, -Math.PI / 2 + fan); g.closePath(); g.fillStyle = 'rgba(243,184,51,.42)'; g.fill(); g.restore(); g.rotate(heading);
@@ -651,7 +704,7 @@
   function toggleSki(lock) { // the Ski / Fly button and G
     if (!skier) return;
     if (mode !== 'fly') return stopSki();
-    if (audio) audio.start();
+    startSound();
     if (!$('skiMenu').hidden) return openSkiMenu(false);
     stopAuto(true); setTools(false);
     if (site.bases.length > 1 || spotBelow()) return openSkiMenu(true);
@@ -682,7 +735,7 @@
     const at = o.x === undefined ? undefined : { x: o.x, z: o.z, yaw: o.yaw, skis: o.skis !== false };
     place(at); if (mode === 'fly') { down = runs = 0; }
     setMode('in'); note('');
-    if (audio) audio.start();
+    startSound();
     if (o.lock) grabMouse();
     const arrive = () => { setMode('ski'); advance(1 / 120, { ...IDLE }); if (still) draw(true); say(at && at.skis ? 'Skiing. ' : 'Standing at the lodge. '); };
     if (o.instant) arrive(); else flyTo(skier.eye, arrive, 'ski');
@@ -711,7 +764,7 @@
   }
   function resume(lock) {
     if (!paused) return;
-    paused = false; $('pause').hidden = true; peek(false); release(); canvas.focus({ preventScroll: true }); if (audio) audio.start();
+    paused = false; $('pause').hidden = true; peek(false); release(); canvas.focus({ preventScroll: true }); startSound();
     if (lock) grabMouse();
   }
 
@@ -730,7 +783,7 @@
   function advance(dt, input) { // one frame of skiing
     if (wantSkis) { wantSkis = false; if (!(skier.pose && skier.pose.skisOn)) input.skis = true; }
     const rate = skier.timeScale || 1, c = dt * rate; clock += c; simTime += c;
-    skier.step(input, dt, clock);
+    skier.step(input, dt, clock); stepCrowd(c);
     if (calm.matches) { skier.eye.roll *= 0.15; skier.eye.fov = 1.13 + (skier.eye.fov - 1.13) * 0.15; }
     draws = body.update(skier, dt) || draws;
     for (const e of skier.events.splice(0)) { if (audio) audio.event(e); track(e); }
@@ -768,7 +821,7 @@
     const path = Object.keys(r.trails).filter((n) => r.trails[n] > Math.max(60, all * 0.08)), long = down - r.down > 150 && path.length > 1; // a top-to-bottom run crosses several trails, listed in the order skied
     const name = long ? `${path[0]} to ${path[path.length - 1]}` : main, box = $('summary'), b = document.createElement('b'), m = document.createElement('span');
     mark(m, long ? '' : levelOf(name)); b.append(m, name);
-    box.replaceChildren(b, `${clockText(Math.max(0, r.time - still4))}, top speed ${Math.round(r.top * MPH)} mph, ${Math.round((down - r.down) * FT).toLocaleString('en-US')} ft vertical`);
+    box.replaceChildren(b, `${clockText(Math.max(0, r.time - still4))}, top speed ${Math.round(r.top * MPH)} mph, ${Math.round((down - r.down) * FT).toLocaleString('en-US')} ft vertical${r.bumps ? `, ${r.bumps} wipeout${r.bumps > 1 ? 's' : ''}` : ''}`);
     box.classList.add('show'); clearTimeout(summaryTimer); summaryTimer = setTimeout(() => { box.classList.remove('show'); measureUI(); }, 7000); measureUI();
   }
 
@@ -976,6 +1029,7 @@
       const d = b.dataset;
       if (d.time) setTime(d.time);
       else if (d.quality) { userQuality = true; setQuality(d.quality); }
+      else if (d.crowd) { userCrowd = true; keep('skigame.skiers', d.crowd); setSkiers(d.crowd); }
       else if (d.opt === 'labels') { labelsOn = !labelsOn; syncButtons(); }
       else if (d.opt) { opts[d.opt] = !opts[d.opt]; syncButtons(); }
       else if (b === $('ski')) toggleSki(e.detail > 0);
@@ -1009,7 +1063,7 @@
   let wasWide = null;
   function resize() {
     renderer.resize();
-    const wide = innerWidth > 1000 && innerHeight > 520;
+    const wide = innerWidth > 1150 && innerHeight > 520;
     if (wide !== wasWide) { if (mode === 'fly') setPlaces(wide); setTools(false); if (wasWide === null) setMap(innerHeight > 520); wasWide = wide; }
     dirty = true; measureUI(); if (still && NV.app) renderOnce();
   }
@@ -1022,12 +1076,14 @@
     span += dt; if (span <= 0) return;
     frames++;
     if (span < 4) return;
-    if (frames / span < 28 && opts.quality === 'high' && !userQuality) { setQuality('low'); if (!auto || auto.kind !== 'tour') note('Switched to Low quality for smoother motion'); }
-    frames = span = 0;
+    const slow = frames / span < 28, tell = (text) => { if (!auto || auto.kind !== 'tour') note(text); };
+    if (slow && people() && crowdLevel === 'normal' && !userCrowd) { setSkiers('quiet'); tell('Fewer skiers for smoother motion'); } // first a smaller crowd, then a simpler picture
+    else if (slow && opts.quality === 'high' && !userQuality) { setQuality('low'); tell('Switched to Low quality for smoother motion'); }
+    frames = 0; span = slow ? -2 : 0; // give a change time to show
   }
   let frameDt = 1 / 60;
   function draw(all) {
-    if (mode === 'ski') { renderer.render(skier.eye, clock, { ...opts, fp: { skier, draws } }); hud(frameDt); } else renderer.render(cam, clock, opts);
+    if (mode === 'ski') { renderer.render(skier.eye, clock, { ...opts, crowd: people(), fp: { skier, draws } }); hud(frameDt); } else renderer.render(cam, clock, { ...opts, crowd: people() });
     placeSigns(all); drawMap(); readout(); dirty = false;
   }
   function renderOnce() { draw(true); }
@@ -1037,7 +1093,7 @@
     requestAnimationFrame(frame);
     const real = Math.max(0, (now - last) / 1000), dt = Math.min(real, 0.1); last = now;
     if (real < 5) watchSpeed(real);
-    if (mode !== 'ski' && (!calm.matches || opts.snow || mode === 'in')) clock += dt;
+    if (mode !== 'ski' && (!calm.matches || opts.snow || mode === 'in')) { clock += dt; stepCrowd(dt); }
     frameDt = dt;
     try {
       if (mode === 'ski') {

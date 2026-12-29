@@ -90,3 +90,33 @@ chairPaths entries gain name, detachable. NV.buildModels returns chair meshes in
 ## NV.trees (trees.js) {count, mesh(kind), leafCanvas(), kindOf(type, rnd), conifer(kind)}   kinds may grow
 ## NV.buildHorizon(world, engine) (horizon.js) -> null (use the renderer's own ring) | {v, idx (Uint32), trees: Float32Array n*5 like engine.trees outside the map, optional extra layers} for real mountains beyond the map; vertex layout 7 floats x,y,z,nx,ny,nz,forest 0..1 like D.ring, plus agreed extra attributes
 Skier timeScale may reach 8 on lifts longer than 1000 m.
+
+# Crowd: other skiers (NPCs) on both mountains
+Goal: a believable, lively hill. People of all sizes queue, ride the chairs, ski down with their own style, stop, chat, fall and get up. Little kids ski slowly in a wedge ("pizza"). Hitting someone knocks both of you over, with a funny, friendly "oof". Slapstick, never gore or injury: everybody gets up again.
+New files, load order: data, engine, sites, lifts, trees, horizon, models, base_*, npc_types, npc_routes, npc_lift, npc_ai, npc_crash, crowd, ski, body, npc_body, npc_pose, renderer, npc_voice, audio, menu, app. No Math.random or Date in simulation files (seeded rng), no DOM or WebGL except renderer/app. Everything guards for missing siblings.
+Yaw/pitch/roll and t as in the rest of the contract. All lengths in metres, real sizes.
+
+## One NPC (plain object, created by crowd.js, fields filled by the owning module)
+{ i, seed, type:'kid'|'teen'|'adult'|'senior'|'instructor'|'patrol', p: profile,
+  mode:'ski'|'queue'|'board'|'lift'|'unload'|'fall'|'getup'|'stand', near: bool (full simulation, within ~260 m of the player),
+  x,y,z (ground point between the feet), vx,vy,vz, yaw (body heading), v (speed), air: bool,
+  sk: { edge -1..1, carve, skid, brake, wedge, tuck, crouch 0..1, pole 0..1 cycle, skate 0..1 cycle, lean rad, look yaw offset rad, wave 0..1, sit 0..1, bar 0..1, talk 0..1 },
+  feet: [left,right] each {x,y,z,yaw,pitch,roll} skis on snow (or hanging from the chair),
+  fall: null | { t, dur, side, spin, ax,ay,az tumble axis, slide, stage:'tumble'|'slide'|'lie'|'up' }, 
+  route: {run, s (metres along), off (lateral), lift}, chair: null | {lift, slot, seat}, group: null | group id, bark: null | {kind, t} }
+profile p { h (standing height m: kids 0.95-1.35, teens 1.5-1.75, adults 1.52-1.95), w (width/build 0.85..1.2), head (head scale, bigger for kids), mass, skill 0..1, style:'wedge'|'wedge-christie'|'parallel'|'carver'|'bomber'|'cautious', vCruise, vMax, turnR, turnPeriod, maxLevel 'novice'|'intermediate'|'advanced', poles bool (small kids have none), leash?, voice {pitch 0.7..2.2, kind 'kid'|'f'|'m'}, look {jacket, pants, helmet, hat, goggles, skis, gloves, accent as linear rgb, pattern 0..5, helmetOn, bib (race/ski-school vest), backpack} , board: bool (snowboarder; optional, sideways stance) }
+
+## Modules
+npc_types.js  NV.npcTypes.make(i, rng, worldId) -> {type, p}; NV.npcTypes.groups(rng, n, worldId) -> [{kind:'solo'|'pair'|'family'|'class'|'friends', members:[...]}]  (class = ski school: instructor leading 3-6 kids in a snake)
+npc_routes.js NV.npcRoutes(world, engine, models) -> { lifts:[{i, name, seats, motion, path, load:{x,z,yaw}, line:[[x,z,yaw]...] queue spots from the front, unload:{x,z,yaw,exit:[[x,z]...]}, level}], runs:[{i, names, level, from: lift i, to: lift i, len, pts: Float32Array n*5 (x,z,halfWidthLeft,halfWidthRight,slope) every 4 m}], choose(rng, liftI, npc) -> run, at(run, s, out) -> {x,z,yaw,wl,wr,slope}, nearest(run, x, z, sHint) -> s }
+npc_lift.js   NV.npcLift(world, engine, models, routes) -> { queueStep(npc,dt,t), boardStep, rideStep, unloadStep, book: seat book }; NV.seatBook = {free(liftName, slot, seat), take(liftName, slot, seat, who), release(...), of(liftName, slot)} shared with ski.js so nobody sits in anybody's lap. Player's chair: the player's seat is reserved; NPCs may share the chair in the other seats.
+npc_ai.js     NV.npcAI(world, engine, routes) -> { step(npc, dt, t, ctx) near skiing, far(npc, dt, t) cheap movement along the run, start(npc, run) }; ctx {player:{x,y,z,vx,vz,mode}, neighbours(x,z,r,out)}
+npc_crash.js  NV.npcCrash(world, engine) -> { step(npc, dt, t) for fall/getup, knock(npc, impulse{x,z,y}, t), pair(npcA, npcB, t), player(npc, skier, t) -> bool }
+crowd.js      NV.createCrowd(world, engine, models, skier) -> { list, step(dt, t), events:[{type:'oof'|'crash'|'whoa'|'cheer'|'sorry'|'chat'|'load'|'swish'..., npc, x,y,z, force}], setLevel('off'|'quiet'|'normal'|'busy'), level, stats, reset() }   default counts: nashoba 90 normal, attitash 170 normal; runs in fly mode too
+npc_body.js   NV.npcBody = { BONES:[{name,parent,rest:[x,y,z]}] (<= 24), SLOTS:[names] colour slots, lods:[{pos,nrm,skin:Float32Array n*4 (bone0,bone1,weight0,slot), idx:Uint16Array}] 3 levels ~2600/900/250 triangles, height 1.75 }   standing rest pose, feet at origin, facing -z, skis and poles included as bones; optional parts (poles, backpack, bib, hat vs helmet, snowboard) can be hidden by zero-scaling their bone
+npc_pose.js   NV.npcPose(npc, t, dt, out Float32Array(BONES*12)) row-major 3x4 matrices taking REST-space vertices to WORLD space, including size, proportions and animation; NV.npcPalette(npc, out Float32Array(SLOTS*4))
+renderer.js   opts.crowd = crowd: draws everybody instanced (bones and palette in a float texture, one row each), LOD by distance, frustum culled, in the near shadow map, simple blob/baked darkening further out; NPC ski tracks (short lived) and spray; chairs hide nothing
+npc_voice.js  NV.npcVoice(ctx, out, noise) -> { say(kind, voice{pitch,kind}, gain, pan, seed) } synthesised 'oof','whoa','ow','wheee','sorry','laugh','hey','cheer','chatter'
+ski.js        skier.knock({x,y,z impulse, force, who}) puts the player into 'fall' (like a tree crash, scaled); skier.radius; skier.chair {lift, slot, seat}|null; uses NV.seatBook when loading
+app.js        creates the crowd, steps it with the same clock and timeScale, passes opts.crowd, forwards crowd.events to audio.crowd(ev, listener), Options: "Skiers  Off / Few / Many", remembers it, small friendly notes ("You ran into someone. Say sorry!") used sparingly
+Budget: whole crowd <= 1.5 ms JS per frame average on a laptop (assume the test box is about 2x slower), <= 12 draw calls, <= 350k triangles.

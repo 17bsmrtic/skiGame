@@ -83,6 +83,7 @@ button { font: inherit; color: inherit; background: none; border: 0; padding: 0;
 #tools button[aria-pressed=true] { background: var(--on); color: var(--on-text); }
 #tools #ski { background: var(--blaze); color: var(--ink); font-weight: 700; padding: 0 16px; }
 #tools #ski:hover { background: #ffcc55; }
+#tools #full svg { display: block; margin: auto; }
 #trailsBtn, #sound, #tools .small { display: none; }
 #viewBtn { display: none; }
 
@@ -180,7 +181,10 @@ dialog p { margin: 0 18px 16px; color: var(--soft); max-width: 62ch; }
 #load button { display: block; min-width: 180px; text-align: left; margin-top: 18px; padding: 10px 16px; background: var(--blaze); color: var(--ink); font-weight: 600; border-radius: 2px; }
 #detail { font-size: 12.5px; opacity: .85; overflow-wrap: anywhere; }
 
-@media (max-width: 1000px) {
+@media (min-width: 1151px) { /* what does not fit beside the board moves to a second row */
+  body:not(.skiing) #tools { flex-wrap: wrap; justify-content: flex-end; max-width: calc(100% - 232px - 3 * var(--gap)); }
+}
+@media (max-width: 1150px) {
   #viewBtn { display: block; }
   #tools { flex-direction: column; align-items: flex-end; gap: 4px; }
   #tools:not(.open) .fold { display: none; }
@@ -189,6 +193,7 @@ dialog p { margin: 0 18px 16px; color: var(--soft); max-width: 62ch; }
   #tools.open { z-index: 3; }
 }
 @media (max-width: 620px) {
+  #tools #full { display: none; }
   :root { --gap: 8px; }
   #board { width: 168px; max-height: calc(100% - 70px); }
   #board.open { width: calc(100% - 16px); z-index: 2; max-height: 62%; }
@@ -235,11 +240,12 @@ dialog p { margin: 0 18px 16px; color: var(--soft); max-width: 62ch; }
 </section>
 
 <div id="tools" role="group" aria-label="View options">
-  <div><button id="ski" title="Ski the mountain (G)">Ski</button><button id="trailsBtn" aria-expanded="false" aria-controls="board">Trails</button><button id="tour">Tour</button><button id="sound" title="Sound (M)">Sound</button><button id="help">Help</button><button class="mountains" title="Choose another mountain">Mountains</button><button id="viewBtn" aria-expanded="false">Options</button></div>
+  <div><button id="ski" title="Ski the mountain (G)">Ski</button><button id="trailsBtn" aria-expanded="false" aria-controls="board">Trails</button><button id="tour">Tour</button><button id="sound" title="Sound (M)">Sound</button><button id="help">Help</button><button class="mountains" title="Choose another mountain">Mountains</button><button id="full" title="Full screen (V)" aria-label="Full screen" aria-pressed="false" hidden><svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M2 6V2h4M10 2h4v4M14 10v4h-4M6 14H2v-4"/></svg></button><button id="viewBtn" aria-expanded="false">Options</button></div>
   <div class="fold" role="group" aria-label="Time of day"><button data-time="day">Day</button><button data-time="dusk">Dusk</button><button data-time="night">Night</button></div>
   <div class="fold"><button data-opt="labels">Labels</button><button data-opt="trailLines">Trail lines</button><button data-opt="snow">Snowfall</button></div>
   <div class="fold" role="group" aria-label="Picture quality"><span>Quality</span><button data-quality="high" title="High quality">High</button><button data-quality="low" title="Low quality, runs faster">Low</button></div>
-  <div class="fold small"><button class="mountains">Mountains</button></div>
+  <div class="fold" id="crowdSet" role="group" aria-label="Other skiers" hidden><span>Skiers</span><button data-crowd="off" title="Have the mountain to yourself">Off</button><button data-crowd="quiet" title="A quiet weekday">Few</button><button data-crowd="normal" title="A lively weekend">Many</button></div>
+  <div class="fold small"><button class="mountains">Mountains</button><button id="fullSmall" hidden>Full screen</button></div>
 </div>
 
 <section id="inst" class="panel" aria-label="Map and flight readings">
@@ -285,6 +291,7 @@ dialog p { margin: 0 18px 16px; color: var(--soft); max-width: 62ch; }
     <dt>Slow down and stop</dt><dd>S. Keep holding it to stop.</dd>
     <dt>Jump</dt><dd>Hold Space to crouch, let go to pop</dd>
     <dt>Ride a lift</dt><dd>E when you stand near one. Hold Shift to speed up the ride. You get off by yourself at the top.</dd>
+    <dt>Other skiers</dt><dd>Leave them some room, above all the small ones. If you bump into someone you both go down, and you both get up again. The Skiers buttons, next to Quality, set how many there are.</dd>
     <dt>Get up</dt><dd>R, after a fall or when stuck</dd>
     <dt>Sound</dt><dd>M turns it off and on</dd>
     <dt>On a touch screen</dt><dd>Left thumb steers and brakes, right thumb looks. Buttons appear when you can use them.</dd>
@@ -299,6 +306,7 @@ dialog p { margin: 0 18px 16px; color: var(--soft); max-width: 62ch; }
     <dt>On a touch screen</dt><dd>Left thumb moves, right thumb looks. Use the Up and Down buttons for height.</dd>
     <dt>Jump to a place</dt><dd>Pick it from Trails and lifts, or click the map. While skiing, this puts you there on your skis.</dd>
     <dt>Tour</dt><dd>Glides around the hill. Any input stops it.</dd>
+    <dt>Full screen</dt><dd>V, or the button with four corners. Esc leaves it.</dd>
     <dt>Change mountain</dt><dd>The Mountains button takes you back to the start screen</dd>
   </dl>
   <p>In the flyover, height means your height above the ground, and the strip under the map shows the ground ahead of you. If the motion is jerky, switch the quality to Low.</p>
