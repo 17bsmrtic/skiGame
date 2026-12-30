@@ -59,7 +59,7 @@
 
   // grid lines: 15.6 m apart across the map and just outside it, stretching to about 46 m at the rim of the data
   function lines(size, lo, hi) {
-    const inner = Math.round(size / CELL), s = (N - inner) / 2, p = new Float64Array(N1);
+    const inner = 2 * Math.round(size / CELL / 2), s = (N - inner) / 2, p = new Float64Array(N1);
     for (let i = 0; i <= inner; i++) p[s + i] = (i * size) / inner;
     const k0 = (-lo - CELL * s) / (s * s), k1 = (hi - size - CELL * s) / (s * s);
     for (let i = 1; i <= s; i++) { p[s - i] = -(CELL * i + k0 * i * i); p[s + inner + i] = size + CELL * i + k1 * i * i; }
@@ -100,8 +100,12 @@
     return { id, used: used.subarray(0, nu), tri, nt0: n };
   }
 
-  NV.buildHorizon = (world, engine) => {
+  // High mountains of the west (maps that start above 1500 m): treeline near 3150 m, avalanche paths, sunny slopes half bare, a wide dry valley.
+  const drain = (g) => { let r; do r = g.next(); while (!r.done); return r.value; };
+  NV.buildHorizon = (world, engine) => drain(NV.buildHorizon.steps(world, engine));
+  NV.buildHorizon.steps = function* (world, engine) { // yields between pieces of work
     if (!engine.horizon) return null;
+    const HIGH = (world.minElev || 0) > 1500;
     const W = engine.W, D = engine.D, cls = engine.cls, mid = sharpen(engine.horizon.mid), far = sharpen(engine.horizon.far), ext = (g) => g.n * g.cell;
     const n1 = noise(41), n2 = noise(77), sl = [0, 0];
     const outD = (x, z) => { const a = x < 0 ? -x : x > W ? x - W : 0, b = z < 0 ? -z : z > D ? z - D : 0; return Math.sqrt(a * a + b * b); };
@@ -129,6 +133,7 @@
       if (m < 1) { slope(far, x, z, sl); const s = Math.hypot(sl[0], sl[1]), h = at(far, far.h, x, z); o += (1 - m) * Math.max(s < 0.0035 ? 1 - smooth(0.0015, 0.0035, s) : 0, h < 230 ? smooth(0.6, 0.68, n1(x / 255 + 7, z / 195 + 3) * 0.75 + n2(x / 75, z / 75) * 0.25) * (1 - smooth(0.03, 0.06, s)) * (1 - smooth(200, 230, h)) : 0); } // dead flat = a lake
       return d < 90 ? Math.max(o, rim(x, z) * (1 - smooth(25, 90, d))) : o; };
 
+    yield;
     // ---------- sample the grid (one row at a time, weights shared per column)
     const gx = lines(W, far.x0, far.x0 + ext(far)), gz = lines(D, far.z0, far.z0 + ext(far)), X = gx.p, Z = gz.p, H = new Float32Array(N1 * N1);
     const col = (g) => { const i = new Int32Array(N1), f = new Float32Array(N1); for (let x = 0; x < N1; x++) { const u = clamp((X[x] - g.x0) / g.cell - 0.5, 0, g.n - 1.001); i[x] = u | 0; f[x] = u - i[x]; } return { i, f }; }, cf = col(far), cm = col(mid);
@@ -149,11 +154,19 @@
     // cover as a height-like quantity, so that field and river edges near the map also get vertices
     const C = new Float32Array(N1 * N1); for (let z = za; z <= zb; z++) for (let x = xa; x <= xb; x++) { const m = midW(X[x], Z[z]); if (m > 0) C[z * N1 + x] = at(mid, open, X[x], Z[z]) * 7 * m; }
 
-    const { E, tol } = errors(H, C, gx, gz, W, D, xa, xb, za, zb);
+    yield; const { E, tol } = errors(H, C, gx, gz, W, D, xa, xb, za, zb);
 
+    yield;
     // ---------- triangles
     const { id, used, tri, nt0 } = triangles(E, tol, gx, gz);
     const lip = 2 * (gx.b - gx.a + gz.b - gz.a), nv = used.length + lip, v = new Float32Array(nv * 11);
+    // how thick the forest is, 0..1: thickest on shaded slopes, cut by avalanche paths, thin above 3000 m, scrub oak instead of trees below 2000 m
+    const woods = (x, z, h, gx, gz) => { const g = Math.hypot(gx, gz), north = clamp(gz * 1.1 - gx * 0.25, -0.8, 0.8), line = 3140 + (n1(x / 310, z / 310) - 0.5) * 190 + (n2(x / 90, z / 90) - 0.5) * 80;
+      const path = smooth(0.62, 0.74, n1(x / 170 + 11 + z / 900, z / 520 - x / 1500)) * smooth(0.3, 0.55, g); // slides run down the steep ones
+      return smooth(0.30, 0.54, n1(x / 420 + 31, z / 420) * 0.55 + n2(x / 120, z / 120) * 0.45 + north * 0.34) * (1 - smooth(line - 230, line + 10, h)) * smooth(1800, 2200, h + north * 350) * (1 - smooth(0.95, 1.25, g)) * (1 - 0.85 * path); };
+    const coverHigh = (x, z, h, d, o) => { const g = Math.hypot(sl[0], sl[1]), m = midW(x, z), rock = smooth(lerp(0.62, 0.92, m), lerp(1.0, 1.4, m), g), flat = (1 - smooth(0.03, 0.09, g)) * (1 - smooth(1560, 1800, h)), f = woods(x, z, h, sl[0], sl[1]);
+      v[o + 6] = f * (1 - flat) * (1 - rock); v[o + 7] = smooth(2950, 3250, h + (n1(x / 310, z / 310) - 0.5) * 150); v[o + 8] = rock; v[o + 9] = Math.max(flat, d < 300 ? openAt(x, z, 1e3) : 0); // valley floor; the road
+      v[o + 10] = flat > 0.5 ? (g < 0.004 && h < 1374 ? 1 : 0) : clamp(0.75 + 0.5 * (n1(x / 420 + 31, z / 420) - 0.5) + clamp(sl[1], -0.4, 0.3), 0.15, 1); }; // Utah Lake; share of conifers, aspen on sunny sides
     const cover = (x, z, h, d, o) => { // o: gradient in, attributes at o+6..10 of v
       const g = Math.hypot(sl[0], sl[1]), m = midW(x, z), p = presidential(x, z), wob = (n1(x / 310, z / 310) - 0.5) * 130 + (n2(x / 90, z / 90) - 0.5) * 60 + clamp(sl[1] * 90, -45, 45); // trees climb higher on south slopes
       const line = lerp(1640, 1390, p); let alp = smooth(line - 90, line + 60, h + wob), rock = smooth(lerp(0.85, 1.0, m), lerp(1.25, 1.55, m), g) * 0.9, bald = 0;
@@ -164,17 +177,18 @@
       const north = clamp(-sl[1] * 0.9, -0.25, 0.25), con = clamp(smooth(480, 820, h + wob * 1.6 + north * 500) * 0.65 + smooth(0.55, 0.8, n1(x / 420 + 31, z / 420)) * 0.45 + 0.32 + (n2(x / 130, z / 130) - 0.5) * 0.3, 0, 1); // spruce and fir high up, hardwoods on the middle slopes, pine and hemlock stands low down
       const wt = m > 0 ? at(mid, water, x, z) * m : 0; v[o + 10] = op > 0.5 ? Math.max(wt, con * (1 - smooth(0.5, 0.8, op))) : con;
     };
-    const vertex = (o, x, z, h, lift) => {
+    const coverOf = HIGH ? coverHigh : cover, vertex = (o, x, z, h, lift) => {
       const d = outD(x, z), m = midW(x, z); let a = 0, b = 0; if (m > 0) { slope(mid, x, z, sl); a = sl[0] * m; b = sl[1] * m; } if (m < 1) { slope(far, x, z, sl); a += sl[0] * (1 - m); b += sl[1] * (1 - m); } sl[0] = a; sl[1] = b;
-      const l = 1 / Math.sqrt(1 + a * a + b * b); v[o + 3] = -a * l; v[o + 4] = l; v[o + 5] = -b * l; cover(x, z, h, d, o); sl[0] = a; sl[1] = b;
+      const l = 1 / Math.sqrt(1 + a * a + b * b); v[o + 3] = -a * l; v[o + 4] = l; v[o + 5] = -b * l; coverOf(x, z, h, d, o); sl[0] = a; sl[1] = b;
       v[o] = x; v[o + 1] = h - DROP * d * d + (lift ? smooth(90, 320, d) * v[o + 6] * (h > 600 ? 6.5 : 9.5) : 0); v[o + 2] = z;
-      v[o + 6] *= lerp(0.42, 1, smooth(30, 300, d + (n2(x / 60, z / 60) - 0.5) * 90)); // among the real trees the ground shows snow, like the forest floor inside the map
+      v[o + 6] *= lerp(HIGH ? 0.25 : 0.42, 1, smooth(30, 300, d + (n2(x / 60, z / 60) - 0.5) * 90)); // among the real trees the ground shows snow, like the forest floor inside the map
     };
-    for (let i = 0; i < used.length; i++) { const k = used[i], x = k % N1; vertex(i * 11, X[x], Z[(k - x) / N1], H[k], true); }
+    yield; for (let i = 0; i < used.length; i++) { const k = used[i], x = k % N1; vertex(i * 11, X[x], Z[(k - x) / N1], H[k], true); }
     // lip under the map
     const loop = []; for (let x = gx.a; x < gx.b; x++) loop.push([x, gz.a]); for (let z = gz.a; z < gz.b; z++) loop.push([gx.b, z]); for (let x = gx.b; x > gx.a; x--) loop.push([x, gz.b]); for (let z = gz.b; z > gz.a; z--) loop.push([gx.a, z]);
     loop.forEach(([x, z], i) => { const px = clamp(X[x], 8, W - 8), pz = clamp(Z[z], 8, D - 8), a = id[z * N1 + x] - 1, nx = loop[(i + 1) % lip], b = id[nx[1] * N1 + nx[0]] - 1, c = used.length + i, e = used.length + ((i + 1) % lip); vertex(c * 11, px, pz, engine.heightAt(px, pz) - 3, false); tri.set([a, c, b, b, c, e], nt0 + i * 6); });
 
+    yield;
     // ---------- order near to far in 16 sectors
     const nt = nt0 / 3 + lip * 2, SEC = 16, band = [900, 3500, 11000, 1e9], key = new Uint8Array(nt), cnt = new Uint32Array(band.length * SEC + 1);
     for (let t = 0; t < nt; t++) { const o = tri[t * 3] * 11, x = v[o], z = v[o + 2], d = outD(x, z); let b = 0; while (d > band[b]) b++; key[t] = b * SEC + ((((Math.atan2(x - W / 2, z - D / 2) / Math.PI + 1) * SEC * 0.5) | 0) % SEC); cnt[key[t] + 1]++; }
@@ -185,7 +199,13 @@
 
     // ---------- trees round the edge: as dense as the map's own forest at first, thinning as the lifted canopy takes over
     const R = rngOf(19), trees = [], G = 11.8, B = 430;
-    for (let z = -B; z < D + B; z += G) for (let x = -B; x < W + B; x += G) {
+    yield;
+    if (HIGH) for (let z = -B, q = 9; z < D + B; z += q) for (let x = -B; x < W + B; x += q) { // spruce and fir, aspen on the sunny lower slopes, scrub at treeline
+      const px = x + R() * q, pz = z + R() * q, k = R(), r1 = R(), r2 = R(), r3 = R(), d = outD(px, pz); if (d < 2 || d > B) continue;
+      const h = ground(px, pz); slope(mid, px, pz, sl); const f = woods(px, pz, h, sl[0], sl[1]), g = Math.hypot(sl[0], sl[1]); if (g > 1.2 || k > (0.035 * (1 - smooth(3150, 3260, h)) + f * 0.9) * lerp(1, 0.22, smooth(140, 340, d)) || openAt(px, pz, 1e3) > 0.3) continue;
+      const top = smooth(2980, 3180, h + (r3 - 0.5) * 120), asp = r1 < 0.55 * smooth(0.0, 0.35, -sl[1] + sl[0] * 0.3) * (1 - smooth(2550, 2800, h)), type = asp ? 4 : r2 < top * 0.7 ? 7 : r2 < 0.62 ? 5 : 6;
+      trees.push(px, h - 0.25, pz, type === 7 ? 1.6 + 2.4 * r3 : (type === 4 ? 10 : lerp(17, 7, smooth(2500, 3150, h))) * (0.62 + 0.7 * r3), type);
+    } else for (let z = -B; z < D + B; z += G) for (let x = -B; x < W + B; x += G) {
       const px = x + R() * G, pz = z + R() * G, k = R(), r1 = R(), r2 = R(), r3 = R(), d = outD(px, pz); if (d < 2 || d > B || k > lerp(1, 0.12, smooth(60, 200, d)) * (1 - smooth(380, B, d) * 0.6)) continue;
       if (openAt(px, pz, d) > 0.25 + r3 * 0.3) continue; // both margins of a clearing are ragged
       const h = ground(px, pz); slope(mid, px, pz, sl); if (Math.hypot(sl[0], sl[1]) > 1.35) continue;
@@ -194,13 +214,41 @@
       const ht = (h < 400 ? lerp(18.5, 17, smooth(180, 400, h)) : h < 600 ? lerp(17, 12.5, smooth(400, 600, h)) : lerp(12.5, 7, smooth(600, 780, h))) * (0.78 + 0.44 * r3) * (type === 1 ? 1.18 : 1);
       trees.push(px, h - 0.25, pz, clamp(ht, 3.5, 28), type);
     }
-    return { v, idx, chunks, trees: new Float32Array(trees), stride: 11, far: 47000, stats: { vertices: nv, triangles: idx.length / 3, trees: trees.length / 5, tolerance: tol } };
+    return { v, idx, chunks, trees: new Float32Array(trees), stride: 11, far: 47000, ...(HIGH ? { glsl: { vs, fs: fsHigh }, mid: { n: mid.n, x0: mid.x0, z0: mid.z0, size: ext(mid), map: (sun) => reliefMap(mid, sun) } } : null), stats: { vertices: nv, triangles: idx.length / 3, trees: trees.length / 5, tolerance: tol } };
   };
 
   // ---------- shading, written against COMMON + FRAG of renderer.js. Every pattern is read through uNoise's mip levels, so it melts into its average with
   // distance instead of shimmering; there is no specular, no step() and no hash on world position.
   const vs = `layout(location=0) in vec3 aPos;layout(location=1) in vec4 aN;layout(location=2) in vec4 aK;uniform mat4 uVP;out vec3 vP;out vec4 vN,vK;
 void main(){vP=aPos;vN=aN;vK=aK;gl_Position=uVP*vec4(aPos,1.);}`;
+  // the Wasatch: the same rock, brush and snow as inside the map (rockAt, brushAt in COMMON of renderer.js)
+  const fsHigh = `uniform sampler2D uMid;uniform vec4 uMidR;in vec3 vP;in vec4 vN,vK;out vec4 o;
+void main(){
+ vec3 V=uCam-vP;float d=length(V);V/=d;vec3 N0=normalize(vN.xyz);vec2 q=vP.xz,mu=(q-uMidR.xy)*uMidR.z,me=.5-abs(mu-.5);float in1=smoothstep(.0,.03,min(me.x,me.y)),sunny=1.,ridge=.5;
+ if(in1>0.){vec4 m=texture(uMid,mu);vec2 n=m.rg*2.-1.;N0=normalize(mix(N0,vec3(n.x,sqrt(max(.02,1.-dot(n,n))),n.y),in1));sunny=mix(1.,m.b,in1);ridge=mix(.5,m.a,in1);}
+ vec4 n0=texture(uNoise,q/1650.+.21),na=texture(uNoise,q/61.),n1=texture(uNoise,mat2(.80,.60,-.60,.80)*q/430.),n2=texture(uNoise,mat2(.42,-.91,.91,.42)*q/118.+.37),n3=texture(uNoise,mat2(.94,.34,-.34,.94)*q/37.+.71);
+ n2=.5+(n2+texture(uNoise,mat2(.17,.985,-.985,.17)*q/191.+.13)-1.)*.72;n3=.5+(n3+texture(uNoise,mat2(.64,-.77,.77,.64)*q/61.+.55)-1.)*.72*mix(1.,.12,smoothstep(700.,2600.,d)); // small patterns repeat: from afar they would stand in rows
+ float alp=vK.x,open=vK.z,f=smoothstep(.30,.60,vN.w+((n1.r-.5)*.5+(n2.g-.5)*.6+(n3.r-.5)*.5)*smoothstep(.02,.2,vN.w)*.9)*(1.-smoothstep(.2,.7,open));
+ vec3 snow=vec3(.86,.885,.915)*(.955+.09*na.r)*(.97+.06*n3.g);snow*=mix(vec3(1.),vec3(.95,.965,.985),smoothstep(.05,.45,length(N0.xz)));snow*=mix(.86,1.05,smoothstep(.34,.64,ridge));
+ // rock where it is steep, most on the ribs, least in the gullies
+ vec3 rb;vec4 rc=vec4(0.);float bare=smoothstep(.02,.18,.715-N0.y+(n1.r-.5)*.20+(n2.r-.5)*.22+(n3.g-.5)*.16+(ridge-.5)*.75);bare=max(bare,smoothstep(.45,.9,vK.y+(n2.r-.5)*.6)*.8);
+ if(bare>.01){rc=rockAt(vP,N0,d,rb);rc.rgb=mix(rc.rgb,vec3(dot(rc.rgb,vec3(.34)))*vec3(1.04,1.,.95),1.-.75*smoothstep(-200.,300.,q.y)); // grey ribs north of the canyon
+  bare*=1.-smoothstep(-.10,.14,rc.a+(N0.y-.60)*.75)*.88;}else rb=vec3(0.);
+ float brush=brushAt(N0,vP,n0)*(1.-bare)*(1.-smoothstep(.42,.70,n2.r*.45+n3.g*.25+(1.-ridge)*.42));
+ float line=smoothstep(.50,.59,ridge+(n2.g-.5)*.16+(n3.r-.5)*.14)*smoothstep(.36,.58,n1.g*.5+n2.b*.5+.10)*smoothstep(.0,.25,N0.z)*(1.-smoothstep(2950.,3180.,vP.y))*smoothstep(1900.,2300.,vP.y)*(1.-open);f=max(f,line*.88);
+ float down=clamp(dot(N0,V),0.,1.),con=smoothstep(.22,.70,vK.w+(n1.g-.5)*.5+(n2.r-.5)*.6);
+ vec3 hw=mix(vec3(.21,.185,.16),vec3(.30,.27,.235),n2.b)*(.6+.7*n3.r);hw=mix(hw,snow*.82,.15+.35*down*down);
+ vec3 cf=mix(vec3(.026,.040,.034),vec3(.054,.071,.056),n2.b)*(.5+n3.r);cf=mix(cf,snow*.80,(.17+.40*alp)*(.35+1.3*n3.g)+.16*smoothstep(.55,.72,n3.r*.6+n2.g*.4)*down);
+ vec3 al=mix(snow,brushCol(n2,n3),brush*.86);al=mix(al,mix(hw,cf,con),f);al=mix(al,rc.rgb,bare*(1.-f*.6));
+ // the wide valley: town, dry fields and patches of old snow; the lake
+ vec3 val=mix(vec3(.21,.19,.165),vec3(.36,.345,.32),n1.r*.5+n3.r*.5);val=mix(val,vec3(.60,.62,.64),smoothstep(.58,.72,n2.g*.6+n1.g*.4)*.6);val=mix(val,vec3(.24,.29,.34),step(.5,vK.w));al=mix(al,val,smoothstep(.35,.65,open));
+ float rough=mix(.18,1.3,max(f,bare*.4));vec3 N=normalize(N0+vec3(n2.b-.5,0.,n2.a-.5)*rough*.7+vec3(n3.b-.5,0.,n3.a-.5)*rough+rb*bare*.6);
+ float self=smoothstep(-.06,.16,dot(N0,uSun));
+ vec3 c=al*(uSunCol*max(dot(N,uSun),0.)*self*sunny*mix(1.,.78,f)+amb(N)*mix(.98,.80,f)*(.86+.28*ridge));
+ c=fog(c,vP);
+ // the haze that lies in the Salt Lake Valley in winter, flat on top
+ float hz=(1.-smoothstep(1450.,2050.,vP.y))*(1.-exp(-max(d-3500.,0.)/8000.));c=mix(c,mix(fogCol(-V),vec3(dot(uHorizon,vec3(.333)))*1.02,.55),hz*.82);
+ o=finish(c,1.);}`;
   const fs = `in vec3 vP;in vec4 vN,vK;out vec4 o;
 void main(){
  vec3 V=normalize(uCam-vP),N0=normalize(vN.xyz);
@@ -240,4 +288,14 @@ void main(){
  vec3 c=al*(uSunCol*nl*self*mix(1.,.78,f)+amb(N)*mix(.98,.80,f));
  o=finish(fog(c,vP),1.);}`;
   NV.buildHorizon.glsl = { vs, fs };
+
+  // the 15 m grid as a picture for the shader: normal x and z, sun or shadow of other ridges, ridge or hollow. Finer than the triangles
+  function reliefMap(g, sun) {
+    const n = g.n, h = g.h, out = new Uint8Array(n * n * 4), byte = (v) => (v < 0 ? 0 : v > 1 ? 255 : v * 255 + 0.5);
+    for (let z = 0; z < n; z++) for (let x = 0; x < n; x++) { const i = z * n + x, l = x ? i - 1 : i, r = x < n - 1 ? i + 1 : i, u = z ? i - n : i, d = z < n - 1 ? i + n : i, a = (h[r] - h[l]) / (2 * g.cell), b = (h[d] - h[u]) / (2 * g.cell), k = 1 / Math.sqrt(1 + a * a + b * b), o = i * 4;
+      out[o] = byte(0.5 - a * k * 0.5); out[o + 1] = byte(0.5 - b * k * 0.5); const w = 3, X0 = Math.max(0, x - w), X1 = Math.min(n - 1, x + w), Z0 = Math.max(0, z - w), Z1 = Math.min(n - 1, z + w); out[o + 3] = byte(0.5 + (h[i] - (h[z * n + X0] + h[z * n + X1] + h[Z0 * n + x] + h[Z1 * n + x]) / 4) * 0.022); }
+    const ax = Math.abs(sun[0]) >= Math.abs(sun[2]), maj = ax ? sun[0] : sun[2], k = (ax ? sun[2] : sun[0]) / Math.abs(maj), drop = (sun[1] / Math.hypot(sun[0], sun[2])) * Math.sqrt(1 + k * k) * g.cell, L = 2 * n + 8, ray = new Float32Array(L).fill(-1e6), base = k >= 0 ? 2 : n + 4, sM = ax ? 1 : n, sm = ax ? n : 1;
+    for (let i = 0; i < n; i++) { const m = maj > 0 ? n - 1 - i : i, sh = Math.round(i * k); for (let j = 0, p = m * sM, q = base + sh; j < n; j++, p += sm, q++) { const y = h[p], u = ray[q] - drop; out[p * 4 + 2] = byte(1 - (u - y + 6) / 18); ray[q] = u > y ? u : y; } }
+    return out;
+  }
 })();

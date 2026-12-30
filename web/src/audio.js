@@ -1,5 +1,6 @@
 // All sound is synthesised here with WebAudio: wind, snow, edges, boots and lift machinery. Nothing in this file may ever stop the game.
 // Mountains with real relief (over 200 m) also get the big-mountain layers: exposure, forest, snow surfaces, detachable lifts and quiet places.
+// A mountain with a tram also has its hum, chime and towers, the belt and the echo of the tunnel, thinner wind up high and deep snow off the runs.
 // world.site.audio may override: { big, wind, forest, surface, trees, birds, lodge, road, guns } (big: true/false, the others are levels, 1 = normal, 0 = off).
 (() => {
   const NV = (window.NV = window.NV || {});
@@ -10,7 +11,7 @@
 
   // Where am I? Exposure, forest, surface and distances to things that make a noise, looked up a few times a second.
   function createPlace(world, engine, models, site) {
-    const { W, D, heights, cls, trees, heightAt } = engine, CELL = 6, nx = Math.ceil(W / CELL), nz = Math.ceil(D / CELL), head = new Int32Array(nx * nz).fill(-1), next = new Int32Array(trees.length / 5);
+    const { W, D, heights, cls, trees, heightAt } = engine, deep = !!(world.bowls && world.bowls.length), CELL = 6, nx = Math.ceil(W / CELL), nz = Math.ceil(D / CELL), head = new Int32Array(nx * nz).fill(-1), next = new Int32Array(trees.length / 5);
     for (let i = 0; i < next.length; i++) { const k = clamp(trees[i * 5 + 2] / CELL | 0, 0, nz - 1) * nx + clamp(trees[i * 5] / CELL | 0, 0, nx - 1); next[i] = head[k]; head[k] = i; }
     let low = 1e9, high = -1e9; for (let i = 0; i < heights.length; i += 37) { const h = heights[i]; if (h < low) low = h; if (h > high) high = h; }
     const at = (x, z) => cls[clamp(Math.round(z), 0, D - 1) * W + clamp(Math.round(x), 0, W - 1)];
@@ -35,8 +36,9 @@
         P.forest = clamp((0.55 * wood + 0.45 * Math.min(1, count / 7)) * smooth(17, 5, up), 0, 1);
         P.expo = clamp(smooth(0.12, 0.92, (g + up - low) / Math.max(1, high - low)) * (1 - 0.8 * P.forest) + 0.012 * clamp(up - 2, 0, 14), 0, 1);
         const f = (feet && feet[0]) || eye, fx = f.x || x, fz = f.z || z, c = at(fx, fz);
-        P.soft = c === 1 ? 1 : c === 0 ? 0.35 : 0; P.groomed = c === 5 ? 1 : 0;
+        P.soft = c === 1 ? 1 : c === 0 ? (deep ? 0.88 : 0.35) : 0; P.groomed = c === 5 ? 1 : 0;
         P.steep = P.soft === 1 ? 0 : smooth(0.4, 0.68, Math.hypot(heightAt(fx + 3, fz) - heightAt(fx - 3, fz), heightAt(fx, fz + 3) - heightAt(fx, fz - 3)) / 6) * smooth(0.25, 0.6, (g - low) / Math.max(1, high - low));
+        if (deep) { P.steep = c === 7 ? 1 : P.steep * 0.25; P.alt = smooth(2850, 3340, eye.y || g); if (P.docks) { let m = 99; for (const q of P.docks) m = Math.min(m, Math.hypot(q[0] - x, q[1] - z)); P.dock = 1 / (1 + Math.pow(m / 14, 2)); } }
         P.lodge = smooth(75, 12, nearest(inns, x, z, 99) + Math.max(0, up - 4));
         P.guns = smooth(48, 4, nearest(guns, x, z, 60));
         let rd = 420; for (const s of roads) { const dx = s[2] - s[0], dz = s[3] - s[1], k = clamp(((x - s[0]) * dx + (z - s[1]) * dz) / (dx * dx + dz * dz || 1), 0, 1); rd = Math.min(rd, Math.hypot(x - s[0] - dx * k, z - s[1] - dz * k)); }
@@ -57,7 +59,7 @@
   // everything is optional. test = { ctx (an OfflineAudioContext), seed } renders the same sound every time
   NV.createAudio = (world, engine, models, test) => {
     let ctx = null, broken = false, muted = false, g = null, noise = null, idle = 0, time = 0, bar = 0, stepSide = 1, gust = 0.5, gustTo = 0.5;
-    let place = null, mix = null, env = 0, blow = 0.4, blowTo = 0.4, hush = 0, stationAt = 0, last = null, lineV = 0, gripped = 2, gripWait = 0, whoosh = 0, bird = 25, clink = 3, car = 0, carTo = 0, seed = ((test && test.seed) || 1) >>> 0, folk = null, demoTill = 0;
+    let place = null, mix = null, tram = null, room = 0, near2 = 0, tramV = 0, tickT = 0, env = 0, blow = 0.4, blowTo = 0.4, hush = 0, stationAt = 0, last = null, lineV = 0, gripped = 2, gripWait = 0, whoosh = 0, bird = 25, clink = 3, car = 0, carTo = 0, seed = ((test && test.seed) || 1) >>> 0, folk = null, demoTill = 0;
     const rnd = test ? () => { seed = (seed + 0x6d2b79f5) | 0; let t = Math.imul(seed ^ (seed >>> 15), 1 | seed); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; } : Math.random;
     const live = () => !!test || ctx.state === 'running';
     try { muted = localStorage.getItem(KEY) === '1'; } catch (_) { /* storage blocked */ }
@@ -114,7 +116,7 @@
       const limit = node('DynamicsCompressor', { threshold: -12, knee: 6, ratio: 16, attack: 0.003, release: 0.2 });
       // the limiter lets the first milliseconds of a hard hit through: round off whatever is left above -5 dBFS, never past -3.5
       const curve = new Float32Array(2049); for (let i = 0; i < 2049; i++) { const x = i / 1024 - 1, a = Math.abs(x); curve[i] = Math.sign(x) * (a < 0.56 ? a : 0.56 + 0.105 * Math.tanh((a - 0.56) / 0.105)); }
-      chain(g.master, limit, node('WaveShaper', { curve }), g.out, ctx.destination);
+      g.limit = limit; chain(g.master, limit, node('WaveShaper', { curve }), g.out, ctx.destination);
       const bq = (type, frequency, Q) => node('BiquadFilter', { type, frequency, Q: Q || 0.7 });
       g.air = hiss(0.7, bq('lowpass', 420), bq('highpass', 70));                 // the hill, always there
       g.wind = hiss(1, bq('bandpass', 420, 0.55), bq('lowpass', 1500));         // rushing past the ears
@@ -152,10 +154,43 @@
       for (const [f, v, type] of [[58.5, 0.6, 'triangle'], [117.3, 0.3, 'sine'], [351, 0.05, 'sine']]) { const o = node('Oscillator', { frequency: f, type }), k = node('Gain', { gain: v }); chain(o, k, drive); o.start(); g.drive.push([o, f]); }
       chain(drive, g.whine, g.master);
       for (const n of LAYERS) { g[n].pan.disconnect(); rest[n] = true; }
-      place = p;
+      place = p; const lift = (w.lifts || []).find((l) => l.type === 'tram'); if (lift) buildTram(bq, lift);
+    }
+    // the tram and the tunnel: heard only on a mountain that has them
+    function buildTram(bq, lift) {
+      const M = (models && models.tram) || null; place.docks = [lift.pts[0], lift.pts[lift.pts.length - 1]]; tram = { M, o: {}, near: 0 };
+      g.track = hiss(0.43, bq('lowpass', 190), bq('highpass', 38));              // carriage wheels on the track ropes, through the roof
+      g.pane = hiss(0.79, bq('bandpass', 480, 0.7), bq('lowpass', 1300));        // wind on the cabin's windows
+      g.belt = hiss(0.57, bq('bandpass', 170, 2.2), bq('lowpass', 420));         // rubber over rollers
+      const low = bq('lowpass', 520); g.sing = node('Gain', { gain: 0 }); g.singers = [];
+      for (const [f, v, type] of [[61.7, 0.5, 'triangle'], [92.6, 0.24, 'sine'], [185.3, 0.1, 'sine'], [247, 0.03, 'triangle']]) { const o = node('Oscillator', { frequency: f, type }), k = node('Gain', { gain: v }); chain(o, k, low); o.start(); g.singers.push([o, f]); }
+      chain(low, g.sing, g.master);
+      const motor = bq('lowpass', 300); g.roll = node('Gain', { gain: 0 }); for (const [f, v] of [[50, 0.6], [100.4, 0.35], [149.2, 0.1]]) { const o = node('Oscillator', { frequency: f, type: 'triangle' }), k = node('Gain', { gain: v }); chain(o, k, motor); o.start(); } chain(motor, g.roll, g.master);
+      // an echo between bare walls: two loops of different length, darker every time round
+      g.echo = node('Gain', { gain: 0 }); for (const [t, k, pan] of [[0.083, 0.55, -0.6], [0.127, 0.5, 0.6]]) { const d = ctx.createDelay(0.5); d.delayTime.value = t; const f = bq('lowpass', 1900), b = node('Gain', { gain: k }); chain(g.echo, d, f, b, d); chain(f, panner(pan), g.wet || (g.wet = node('Gain', { gain: 0.7 }))); }
+      g.master.connect(g.echo); chain(g.wet, g.limit);
+      for (const n of ['track', 'pane', 'belt']) { g[n].pan.disconnect(); rest[n] = true; }
+    }
+    function chime(k, up) { const n = up ? [659.3, 880] : [880, 659.3]; n.forEach((f, i) => { tone(i * 0.32, f, f, 0.075 * k, 1.1); tone(i * 0.32, f * 2.003, f * 2.003, 0.02 * k, 0.6); tone(i * 0.32, f * 3.01, f * 3.01, 0.007 * k, 0.3); }); }
+    function gong(k) { [523.3, 659.3, 784].forEach((f, i) => { tone(i * 0.24, f, f, 0.06 * k, 1.5); tone(i * 0.24, f * 2.004, f * 2.004, 0.014 * k, 0.8); }); } // before it leaves: three soft notes, no voice
+    function tower(k) { // eight carriage wheels climb over the saddle, the cabin drops a little and swings
+      burst(0, 'lowpass', 210, 0.7, 0.62 * k, 2.2); burst(0.25, 'lowpass', 90, 0.8, 0.6 * k, 1.7); for (let i = 0; i < 16; i++) { const u = i / 15, a = (0.3 + 0.7 * Math.sin(Math.PI * u)) * k; clunk(0.3 * a * (i % 2 ? 0.7 : 1), true, 0.05 + i * 0.085 + 0.012 * rnd()); }
+      tone(1.45, 64, 41, 0.3 * k, 0.9); for (let i = 0; i < 3; i++) creak(1.5 + i * (0.75 + 0.2 * rnd()), 0.05 * k * (1 - i * 0.28)); } // and the hanger creaks as it settles
+    function creak(at, k) { const f = 300 + 90 * rnd(); for (let i = 0; i < 7; i++) burst(at + i * 0.034 + 0.006 * rnd(), 'bandpass', f * (1 + i * 0.035), 9, k * (1 + 0.5 * Math.sin(i)), 0.045, 0.3); }
+    function doors(k) { burst(0, 'highpass', 2600, 0.6, 0.2 * k, 0.35); burst(0.08, 'bandpass', 900, 0.8, 0.14 * k, 0.9); burst(0.95, 'lowpass', 500, 0.7, 0.3 * k, 0.14); clunk(0.4 * k, true, 0.96); }
+    function aboard(skier, dt, rate, opts) { // every frame on a mountain with a tram
+      const m = skier.mode, inTram = m === 'tram', inTun = m === 'tunnel', E = place, clock = opts && isFinite(opts.t) ? opts.t : null, k = 1 - Math.exp(-dt * 2.5); room += ((inTram ? 0.6 : inTun ? 0.96 : 0) - room) * k;
+      let v = 0; if (tram.M && clock !== null) { const q = tram.M.pose(0, clock, tram.o); v = Math.abs(q.v || 0); } tramV += (v - tramV) * k; const riding = inTram && lineV > 0.35 ? 1 : 0; near2 += ((riding ? 1 : 0) - near2) * k;
+      const s = clamp(tramV / 10, 0, 1.1), alt = E.alt || 0;
+      level('track', near2 * (0.06 + 0.17 * s) * (1 + 0.15 * Math.sin(time * 5.1) * s), 0.2); to(g.track.filters[0].frequency, 110 + 130 * s, 0.3);
+      level('pane', near2 * (0.02 + 0.08 * s + 0.08 * alt * blow) * (0.8 + 0.4 * gust), 0.3); to(g.pane.filters[0].frequency, 330 + 300 * s + 160 * blow, 0.4);
+      to(g.sing.gain, near2 * 0.034 * Math.pow(s, 0.8), 0.25); for (const [o, f] of g.singers) to(o.frequency, f * (0.55 + 0.5 * s) * (1 + (rate - 1) * 0.03), 0.3); // the haul rope sings with its speed
+      to(g.roll.gain, 0.05 * (E.dock || 0) * (1 - near2) * smooth(0, 0.35, s), 0.4); // the machine room, from the platform
+      const tun = inTun ? 1 : 0; level('belt', 0.32 * tun * (0.85 + 0.15 * Math.sin(time * 7.3)), 0.3); to(g.echo.gain, tun * 0.75, 0.25);
+      if (tun && (tickT -= dt * rate) <= 0) { tickT = 0.4; burst(0, 'lowpass', 300, 0.8, 0.05 + 0.02 * rnd(), 0.05, 0.25 * (rnd() - 0.5)); if (rnd() < 0.07) { const f = 1500 + 900 * rnd(); tone(0.1, f, f * 1.25, 0.018, 0.05, rnd() - 0.5); } } // rollers, now and then a drop of water
     }
     const LAYERS = ['gale', 'moan', 'sigh', 'cord', 'powder', 'pack', 'tyres', 'murmur', 'guns', 'road'];
-    function quiet() { for (const n of LAYERS) if (g[n]) level(n, 0, 0.3); if (g.whine) to(g.whine.gain, 0, 0.3); to(g.wind.filters[1].frequency, 1500, 0.3); }
+    function quiet() { if (tram) { for (const n of ['track', 'pane', 'belt']) if (g[n]) level(n, 0, 0.3); for (const n of ['sing', 'roll', 'echo']) if (g[n]) to(g[n].gain, 0, 0.2); }  for (const n of LAYERS) if (g[n]) level(n, 0, 0.3); if (g.whine) to(g.whine.gain, 0, 0.3); to(g.wind.filters[1].frequency, 1500, 0.3); }
 
     const start = guard(() => {
       if (!ctx) build();
@@ -173,14 +208,14 @@
       if (!on) return;
       if (!test && ctx.state === 'suspended' && !document.hidden) ctx.resume();
       time += dt;
-      const p = skier.pose || {}, eye = skier.eye || {}, v = Math.min(Math.max(0, p.speed || 0), place && skier.mode === 'lift' ? 11.5 : 99); // hurrying a 5 m/s lift is not a storm
+      const p = skier.pose || {}, eye = skier.eye || {}, v = tram && (skier.mode === 'tram' || skier.mode === 'tunnel') ? 0 : Math.min(Math.max(0, p.speed || 0), place && skier.mode === 'lift' ? 11.5 : 99); // hurrying a 5 m/s lift is not a storm
       const snow = skier.mode === 'ski' && !p.air ? 1 : 0, edge = clamp(p.edge || 0, -1, 1), riding = skier.mode === 'lift' ? 1 : 0, rate = skier.timeScale || 1;
       if (rnd() < dt * 0.5) gustTo = rnd();
       gust += (gustTo - gust) * (1 - Math.exp(-dt * 0.7));
 
-      const was = place, wood = was ? hush * mix.forest : 0; if (was) try { mountain(skier, p, eye, dt, v, snow, edge, riding, rate, opts); } catch (e) { place = null; quiet(); console.warn('Mountain sounds are off:', e.message || e); }
+      const was = place, wood = was ? hush * mix.forest : 0; if (was) try { mountain(skier, p, eye, dt, v, snow, edge, riding, rate, opts); if (tram) aboard(skier, dt, rate, opts); } catch (e) { place = null; quiet(); console.warn('Mountain sounds are off:', e.message || e); }
       const E = place, fast = E ? clamp((v - 20) / 10, 0, 1) : 0, s = E ? Math.min(clamp(v / 22, 0, 1.2), 0.91 + 0.24 * fast) : clamp(v / 22, 0, 1.2); // past 20 m/s it deepens more than it shouts
-      to(g.air.gain.gain, (0.05 + 0.06 * gust + 0.03 * riding) * (1 - 0.35 * wood), 0.4); to(g.air.filters[0].frequency, (300 + 260 * gust) * (1 - 0.35 * wood), 0.5); to(g.air.pan.pan, (gust - 0.5) * 0.7, 0.6);
+      const shut = tram ? 1 - room : 1; to(g.air.gain.gain, (0.05 + 0.06 * gust + 0.03 * riding) * (1 - 0.35 * wood) * shut, 0.4); to(g.air.filters[0].frequency, (300 + 260 * gust) * (1 - 0.35 * wood), 0.5); to(g.air.pan.pan, (gust - 0.5) * 0.7, 0.6);
       const rush = Math.pow(s, 1.7) * (p.tuck ? 1 + 0.15 * p.tuck : 1);
       to(g.wind.gain.gain, 0.44 * rush * (0.85 + 0.3 * gust), 0.12); to(g.wind.filters[0].frequency, (340 + 620 * s) * (1 - 0.12 * fast), 0.15); if (E) to(g.wind.filters[1].frequency, 1500 * (1 - 0.35 * wood), 0.3);
       level('whistle', 0.1 * (1 - 0.5 * fast) * Math.pow(clamp(s - 0.45, 0, 1), 1.6) + (p.air ? 0.03 * s : 0), 0.2); to(g.whistle.filters[0].frequency, 900 + 500 * s + 160 * gust, 0.3);
@@ -221,15 +256,15 @@
 
       // gusts come up quickly and die away slowly
       if (rnd() < dt * 0.45) blowTo = Math.pow(rnd(), 1.5); blow += (blowTo - blow) * k(blowTo > blow ? 1.3 : 0.5);
-      const x = E.expoNow * mix.wind;
+      const x = E.expoNow * mix.wind * (tram ? (1 + 0.3 * (E.alt || 0)) * (1 - 0.75 * room) : 1), clear = tram ? 1 - room : 1;
       level('gale', 0.25 * Math.pow(x, 1.5) * (0.3 + 1.0 * blow), 0.3); to(g.gale.filters[0].frequency, 290 + 290 * blow * E.expoNow, 0.4); to(g.gale.pan.pan, Math.sin(time * 0.23) * 0.45, 0.5);
-      level('moan', 0.055 * smooth(0.55, 1, E.expoNow) * mix.wind * blow * blow, 0.4); to(g.moan.filters[0].frequency, 430 + 190 * blow, 0.5); to(g.moan.pan.pan, Math.sin(time * 0.31 + 2) * 0.6, 0.5);
-      level('sigh', 0.035 * hush * mix.forest * (0.35 + 0.9 * blow), 0.5); to(g.sigh.pan.pan, Math.sin(time * 0.17 + 1) * 0.5, 0.5);
+      level('moan', 0.055 * smooth(0.55, 1, E.expoNow) * mix.wind * blow * blow * (tram ? (1 + 0.8 * (E.alt || 0)) * clear : 1), 0.4); to(g.moan.filters[0].frequency, 430 + 190 * blow, 0.5); to(g.moan.pan.pan, Math.sin(time * 0.31 + 2) * 0.6, 0.5);
+      level('sigh', 0.035 * hush * mix.forest * (0.35 + 0.9 * blow) * clear, 0.5); to(g.sigh.pan.pan, Math.sin(time * 0.17 + 1) * 0.5, 0.5);
 
       // what the bases are running on
       const run = Math.pow(clamp(v / 14, 0, 1), 0.8) * snow * mix.surface, skid = clamp(p.skid || 0, 0, 1);
       level('cord', 0.13 * run * E.groomNow * (1 - E.packNow) * (1 - 0.7 * skid) * (1 - 0.35 * clamp((v - 14) / 16, 0, 1)), 0.08); to(g.cord.filters[0].frequency, 620 + 1000 * clamp(v / 22, 0, 1), 0.12);
-      level('powder', 0.2 * run * E.softNow * (0.75 + 0.25 * Math.sin(time * 4.3) + 0.3 * Math.max(skid, Math.abs(edge))), 0.07); to(g.powder.pan.pan, edge * 0.25, 0.1);
+      level('powder', (tram ? 0.27 : 0.2) * run * E.softNow * (0.75 + 0.25 * Math.sin(time * 4.3) + 0.3 * Math.max(skid, Math.abs(edge))), 0.07); to(g.powder.pan.pan, edge * 0.25, 0.1);
       level('pack', run * E.packNow * (0.08 + 0.24 * Math.max(skid, 0.5 * Math.abs(edge), 0.8 * (p.brake || 0))) * (1 + 0.2 * Math.sin(time * 47)), 0.03); to(g.pack.pan.pan, edge * 0.35, 0.08);
 
       // close trees
@@ -259,7 +294,7 @@
       }
 
       // the valley and the base, by day
-      const lodge = day ? E.lodge * mix.lodge : 0, talk = 0.55 + 0.25 * Math.sin(time * 11.3 + 2 * Math.sin(time * 1.7)) + 0.2 * Math.sin(time * 17.9 + 3 * Math.sin(time * 0.9));
+      const lodge = day ? E.lodge * mix.lodge * clear : 0, talk = 0.55 + 0.25 * Math.sin(time * 11.3 + 2 * Math.sin(time * 1.7)) + 0.2 * Math.sin(time * 17.9 + 3 * Math.sin(time * 0.9));
       level('murmur', 0.05 * lodge * talk * (0.6 + 0.4 * Math.sin(time * 0.47)), 0.05); to(g.murmur.filters[0].frequency, 430 + 130 * Math.sin(time * 2.9) * Math.sin(time * 1.3), 0.1);
       if (lodge > 0.15 && (clink -= dt) <= 0) { clink = 2.5 + 7 * rnd(); const f = 2100 + 1500 * rnd(), q = rnd() * 1.4 - 0.7; tone(0, f, f, 0.012 * lodge, 0.12, q); tone(0.004, f * 2.71, f * 2.71, 0.005 * lodge, 0.07, q); if (rnd() < 0.4) tone(0.11, f * 1.12, f * 1.12, 0.007 * lodge, 0.1, q); }
       level('guns', day ? 0.05 * E.guns * mix.guns : 0, 0.3);
@@ -351,7 +386,7 @@
               const n = list[i], dx = n.x - ear.x, dz = n.z - ear.z, dd = dx * dx + dz * dz; if (dd > 1300 || Math.abs(n.y - ear.y) > 30) continue;
               const m = n.mode;
               if (m === 'ski' || m === 'fall') { const s = glide(n) / (1 + Math.pow(dd / 25, 0.75)); if (s > 0.004) { let k = best.length; while (k > 0 && best[k - 1].s < s) k--; if (k < 3) { best.splice(k, 0, { n, s }); if (best.length > 3) best.length = 3; } } }
-              else if (dd < 600 && (m === 'queue' || m === 'stand' || (m === 'lift' && dd < 14))) { const w = (m === 'lift' ? 0.25 : 1) / (1 + dd / 60); talk += w; if (rnd() * talk < w) chosen = n; }
+              else if (dd < 600 && (m === 'queue' || m === 'stand' || m === 'tram' || m === 'tunnel' || (m === 'lift' && dd < 14))) { const w = (m === 'lift' ? 0.25 : 1) / (1 + dd / 60); talk += w; if (rnd() * talk < w) chosen = n; }
             }
             talkAt -= 0.1 * Math.min(2.2, talk) * (night ? 0.55 : 1);
             if (chosen && talkAt <= 0) { talkAt = 0.9 + 1.5 * rnd(); let busy = 0; for (const q of says) if (q.end > ctx.currentTime && (q.kind === 'chat' || q.kind === 'laugh')) busy++;
@@ -391,6 +426,12 @@
         case 'detach': if (place && place.riding) { gripped = 2; detach(1); } break;
         case 'tower': if (place && place.riding) { burst(0, 'lowpass', 260, 0.7, 0.3, 0.75); for (let i = 0; i < 8; i++) clunk((i % 2 ? 0.17 : 0.25) * (0.6 + 0.4 * f), true, i * 0.052); break; } // more, smaller wheels at 5 m/s
           burst(0, 'lowpass', 320, 0.7, 0.35, 0.4); for (let i = 0; i < 4; i++) clunk((i % 2 ? 0.32 : 0.45) * (0.6 + 0.4 * f), true, i * 0.085); break; // the grip rolls over each sheave
+        case 'tramDoors': if (tram) { doors(f); chime(f, true); } break;
+        case 'tramArrive': if (tram) { burst(0, 'lowpass', 240, 0.7, 0.5 * f, 0.8); clunk(0.5 * f, true, 0.12); clunk(0.3 * f, true, 0.55); creak(0.7, 0.04 * f); } break;
+        case 'tramDepart': if (tram) { gong(f); clunk(0.45 * f, true, 1.0); burst(1.0, 'lowpass', 180, 0.7, 0.4 * f, 1.4); } break;
+        case 'tramTower': if (tram) tower(f); break;
+        case 'tunnelIn': if (tram) { burst(0, 'lowpass', 260, 0.7, 0.3 * f, 0.9); clunk(0.25 * f, true, 0.1); } break;
+        case 'tunnelOut': if (tram) burst(0, 'bandpass', 700, 0.5, 0.22 * f, 1.3); break;
         case 'skisOn': clunk(0.5); burst(0.004, 'bandpass', 2600, 3, 0.2, 0.03, -0.2); tone(0.26, 1900, 1850, 0.03, 0.05, 0.2); burst(0.26, 'bandpass', 2500, 3, 0.24, 0.03, 0.2); break;
         case 'skisOff': burst(0, 'bandpass', 2100, 3, 0.22, 0.03, -0.2); burst(0.22, 'bandpass', 2000, 3, 0.2, 0.03, 0.2); burst(0.27, 'lowpass', 500, 0.7, 0.2, 0.08); break;
         default:

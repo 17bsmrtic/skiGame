@@ -13,30 +13,32 @@
   const NV = (window.NV = window.NV || {});
   const { sin, cos, abs, hypot, min, max, atan, atan2, floor, ceil, round, sqrt } = Math, TAU = Math.PI * 2;
   const clamp = (v, a, b) => (v < a ? a : v > b ? b : v), wrap = (a) => a - TAU * round(a / TAU);
-  const COUNTS = { nashoba: { off: 0, quiet: 40, normal: 130, busy: 200 }, attitash: { off: 0, quiet: 110, normal: 260, busy: 400 } };
+  const COUNTS = { nashoba: { off: 0, quiet: 40, normal: 130, busy: 200 }, attitash: { off: 0, quiet: 110, normal: 260, busy: 400 }, snowbird: { off: 0, quiet: 130, normal: 330, busy: 480 } };
   const NEAR_IN = 245, NEAR_OUT = 280, STEP = 1 / 30, CLEAR = 6; // m, m, s, m kept free in front of a player who has just appeared
-  const LEVELS = { novice: 0, intermediate: 1, advanced: 2 };
+  const LEVELS = { novice: 0, intermediate: 1, advanced: 2, expert: 3 };
   const TALK = { chat: 1, laugh: 1, hey: 1, chatter: 1, swish: 1 }, REACH = { chat: 28, chatter: 28, laugh: 40, hey: 45, sorry: 40, swish: 45, load: 70, wheee: 80, whoa: 90, cheer: 90, oof: 110, ow: 90, crash: 130 };
   const rngOf = (seed) => { let a = seed >>> 0; return () => { a = (a + 0x6d2b79f5) | 0; let t = Math.imul(a ^ (a >>> 15), 1 | a); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; }; };
 
   NV.createCrowd = function (world, engine, models, skier) {
-    const id = world.id || 'nashoba', counts = COUNTS[id] || COUNTS.nashoba, W = engine.W || 2000, D = engine.D || 2000, hAt = engine.heightAt;
+    const id = world.id || 'nashoba', counts = COUNTS[id] || COUNTS.nashoba, W = engine.W || 2000, D = engine.D || 2000, deck = NV.npcFloor ? NV.npcFloor(engine, models) : null; let refY = -1e9; const hAt = deck ? (x, z) => deck(x, z, refY) : engine.heightAt;
     const make = (name, ...a) => { try { return NV[name] ? NV[name](...a) : null; } catch (e) { if (typeof console !== 'undefined') console.warn('crowd: ' + name, e); return null; } };
-    const routes = make('npcRoutes', world, engine, models), lift = routes && make('npcLift', world, engine, models, routes, skier), ai = routes && make('npcAI', world, engine, routes, models), crash = make('npcCrash', world, engine);
+    const routes = make('npcRoutes', world, engine, models), lift = routes && make('npcLift', world, engine, models, routes, skier), ai = routes && make('npcAI', world, engine, routes, models), crash = make('npcCrash', world, engine, models);
     const list = [], events = [], groups = [], stats = { total: 0, skiing: 0, riding: 0, queueing: 0, down: 0, standing: 0, near: 0, hits: 0, freed: 0 };
     const crowd = { list, events, groups, stats, level: 'normal', step, setLevel, reset, routes, lift, ai, crash, profile: null };
     const ready = !!(lift && ai && crash && routes.lifts && routes.lifts.length && routes.runs && routes.runs.length && NV.npcTypes);
+    const cars = (lift && lift.cars) || [], tramUp = cars.findIndex((c) => c && c.kind === 'tram' && !c.home), tramDown = cars.findIndex((c) => c && c.home), high = cars.length > 0; // a mountain with a tram
     let rng = rngOf(0), serial = 0, clock = 0, frame = 0, want = 0, started = false;
 
     // ---------- what is in the way: trees, posts and walls, asked only when picking places to stand
     const cell = 8, grid = new Map(), file = (x, z, o) => { const k = floor(z / cell) * 4096 + floor(x / cell); const l = grid.get(k); if (l) l.push(o); else grid.set(k, [o]); };
     const tr = engine.trees; for (let i = 0; i < tr.length; i += 5) file(tr[i], tr[i + 2], [tr[i], tr[i + 2], 0.5]);
     const poly = (p) => { for (let i = 0; i < p.length; i++) { const a = p[i], b = p[(i + 1) % p.length], n = ceil(hypot(b[0] - a[0], b[1] - a[1])) || 1; for (let k = 0; k < n; k++) { const x = a[0] + ((b[0] - a[0]) * k) / n, z = a[1] + ((b[1] - a[1]) * k) / n; file(x, z, [x, z, 0.6]); } } };
-    for (const b of world.buildings) poly(b.pts);
+    for (const b of world.buildings) if (b.solid !== false) poly(b.pts);
     for (const q of models.solids || []) { const p = Array.isArray(q) ? q : q.pts || q.p; if (p) poly(p); else if (q.r > 0) file(q.x, q.z, [q.x, q.z, q.r]); }
+    const halls = models.tram && models.tram.docks && models.tram.docks.base.inside ? [models.tram.docks.base, models.tram.docks.top] : []; // not in the way of those who walk to the tram
     function open(x, z, r) {
       if (x < 8 || z < 8 || x > W - 8 || z > D - 8) return false;
-      const c = engine.cls[round(z) * W + round(x)]; if (c === 4 || c === 6 || c === 2) return false;
+      const c = engine.cls[round(z) * W + round(x)]; if (c === 4 || c === 6 || c === 2) return false; for (const K of halls) if (abs(x - K.cx) < 45 && abs(z - K.cz) < 45 && K.inside(...K.toA(x, z), -0.6)) return false;
       for (let j = floor((z - r - 2) / cell); j <= floor((z + r + 2) / cell); j++) for (let i = floor((x - r - 2) / cell); i <= floor((x + r + 2) / cell); i++) { const l = grid.get(j * 4096 + i); if (l) for (const o of l) if (hypot(o[0] - x, o[1] - z) < o[2] + r) return false; }
       return true;
     }
@@ -58,13 +60,13 @@
         tops[L.i] = spots;
       }
       for (const b of (world.site && world.site.bases) || []) {
-        const L = routes.lifts.reduce((m, o) => (hypot(o.load.x - b.x, o.load.z - b.z) < hypot(m.load.x - b.x, m.load.z - b.z) ? o : m)), q = L.line && L.line.length ? L.line[L.line.length - 1] : [L.load.x, L.load.z], spots = [];
+        const peak = high && routes.lifts.find((l) => { const e = l.unload.exit[l.unload.exit.length - 1]; return l.ride !== 'down' && l.runs.length > 4 && hypot(e[0] - b.x, e[1] - b.z) < 75; }), L = peak || routes.lifts.filter((l) => l.ride !== 'down').reduce((m, o) => (hypot(o.load.x - b.x, o.load.z - b.z) < hypot(m.load.x - b.x, m.load.z - b.z) ? o : m)), q = peak ? peak.unload.exit[peak.unload.exit.length - 1] : L.line && L.line.length ? L.line[L.line.length - 1] : [L.load.x, L.load.z], spots = [];
         for (let ring = 0; ring < 9 && spots.length < 30; ring++) for (let a = 0; a < 16; a++) {
           const r = 9 + ring * 2.6, c = (a / 16) * TAU + ring * 0.29, x = b.x + cos(c) * r, z = b.z + sin(c) * r, fx = x - b.x, fz = z - b.z;
           if ((fx * sin(b.yaw) - fz * cos(b.yaw)) / r > 0.8 && r < 16) continue; // leave the view from the front door open
-          if (open(x, z, 0.9) && !routes.lifts.some((o) => hypot(o.load.x - x, o.load.z - z) < 10 || (o.line || []).some((p) => hypot(p[0] - x, p[1] - z) < 3)) && lane(x, z, q[0], q[1])) spots.push({ x, z, who: null });
+          if (open(x, z, 0.9) && !routes.lifts.some((o) => hypot(o.load.x - x, o.load.z - z) < 10 || (o.line || []).some((p) => hypot(p[0] - x, p[1] - z) < 3)) && lane(x, z, q[0], q[1])) spots.push(peak ? { x, z, who: null, peak: peak.i } : { x, z, who: null });
         }
-        if (spots.length) lodges.push({ lift: L, spots });
+        if (spots.length) lodges.push({ lift: L, spots, peak: !!peak });
       }
     }
     const halts = []; // beside the other lifts: where a class ends its lesson
@@ -106,13 +108,17 @@
     function uncross(n) { // friends on their way to their places swap them rather than ski through each other
       for (let k = 0; k < 2; k++) for (const m of n.day.group.members) { const a = n.day.spot, b = m.day.spot; if (m === n || !a || !b || m.mode !== 'stand' || m.day.state !== n.day.state || far2(m, b) < 1.2) continue; if (far2(n, a) + far2(m, b) > far2(n, b) + far2(m, a) + 0.05) { a.who = m; b.who = n; n.day.spot = b; m.day.spot = a; n.day.tx = b.x; n.day.tz = b.z; m.day.tx = a.x; m.day.tz = a.z; } }
     }
-    const teach = (g) => g.kind === 'class';
+    const teach = (g) => g.kind === 'class', nursery = high ? routes.lifts.map((l) => l.level === 'novice' && l.runs.length > 0 && l.runs.every((k) => routes.runs[k].to === l.i)) : []; // a lift that only serves its own little slope is for beginners
     function ability(g) { let m = g.members[0]; for (const n of g.members) if (LEVELS[n.p.maxLevel] < LEVELS[m.p.maxLevel]) m = n; return m; }
     const busyOn = new Int16Array((world.trails || []).length + 1), RUNOF = (r) => (typeof r === 'number' ? routes.runs[r] : r);
-    function tally() { busyOn.fill(0); for (const n of list) if (n.mode === 'ski') { const r = R(n); if (r && r.trails) for (const t of r.trails) busyOn[t]++; } }
+    const bound = new Int16Array(ready ? routes.lifts.length : 1), riding = new Int16Array(bound.length); // on their way to a lift, and on it
+    function tally() { busyOn.fill(0); if (high) { bound.fill(0); riding.fill(0); } for (const n of list) { if (n.mode === 'ski') { const r = R(n); if (r && r.trails) for (const t of r.trails) busyOn[t]++; if (high && r && r.to >= 0 && (r.to !== tramUp || lenOf(r) - n.route.s < 1100)) bound[r.to]++; } else if (high && (n.mode === 'lift' || n.mode === 'tunnel')) riding[n.route.lift]++; } }
+    // no line longer than this: about 25, half of that where the chairs are far apart
+    const most = high ? routes.lifts.map((l) => (l.kind === 'tram' ? 46 : l.kind ? 14 : l.motion.headway > 7.5 ? 12 : 25)) : [], full = (i, more = 0) => high && lift.waiting(i) + more >= most[i];
     const crowded = (r) => { let a = 0, c = 0; for (const t of r.trails || []) { a += busyOn[t]; c++; } return c ? (a / c) * (800 / (400 + lenOf(r))) : 0; }; // skiers per trail on the way, roughly by length
+    const pull = (i) => { const l = lift.waiting(i) + 0.5 * bound[i]; return routes.lifts[i].kind === 'tram' && l < 40 ? l / 40 : l >= most[i] ? 6 : (4 * l) / most[i] - (l + riding[i] < 9 && !nursery[i] ? 2 : 0); }; // busy lifts put people off, empty ones draw them
     function pick(li, g, k = 4) { // what they like (npc_routes knows), and of a few such runs the emptiest
-      const who = ability(g); let b = null, bs = 1e9; tally(); for (let i = 0; i < k; i++) { const r = RUNOF(routes.choose(rng, li, who)); if (!r) break; const q = crowded(r) + rng() * 2; if (r !== b && q < bs) { bs = q; b = r; } }
+      const who = ability(g); let b = null, bs = 1e9; tally(); for (let i = 0; i < k; i++) { const r = RUNOF(routes.choose(rng, li, who)); if (!r) break; if (r.hop) { if (!i) return r; continue; } const q = crowded(r) + rng() * 2 + (high ? pull(r.to) : 0); if (r !== b && q < bs) { bs = q; b = r; } }
       return b || routes.runs.find((o) => o.from === li) || null;
     }
     // off the chair: glide to a free place beside the way out and wait for the others there
@@ -124,15 +130,22 @@
     // the end of a run: usually straight back in line, sometimes a break by the lodge
     function finish(n) {
       const run = R(n), g = n.day.group, to = run.to; n.day.runs++; if (g.belt) { toBelt(n); return; } n.route.lift = to;
-      const lodge = lodges.find((o) => o.lift.i === to || hypot(o.lift.load.x - L(to).load.x, o.lift.load.z - L(to).load.z) < 45) || (teach(g) ? halts[to] : undefined); if (g.rest === undefined || g.restRun !== run) { g.restRun = run; g.rest = lodge && (lodge.lift.i === to || (LEVELS[lodge.lift.level] || 0) <= LEVELS[ability(g).p.maxLevel]) && rng() < (teach(g) ? 0.45 : 0.16); }
+      const lodge = lodges.find((o) => !o.peak && (o.lift.i === to || hypot(o.lift.load.x - L(to).load.x, o.lift.load.z - L(to).load.z) < 45)) || (teach(g) ? halts[to] : undefined); if (g.rest === undefined || g.restRun !== run) { g.restRun = run; g.rest = lodge && (lodge.lift.i === to || (LEVELS[lodge.lift.level] || 0) <= LEVELS[ability(g).p.maxLevel]) && rng() < (teach(g) ? 0.45 : 0.16); }
       if (g.rest && lodge) { const s = holdSpot(n, lodge.spots, g.id * 3); if (s) { standAt(n, s, 'lodge', clock + 25 + rng() * 70); uncross(n); if (!g.cheer && !g.next && (teach(g) || (g.kind === 'friends' && rng() < 0.4))) g.cheer = clock; return; } }
+      const over = high && routes.shifts[to]; // some of those who end up by the tram take it
+      if (over) { if (g.shiftRun !== run || clock - g.shiftAt > 200) { g.shiftRun = run; g.shiftAt = clock; g.shift = LEVELS[ability(g).p.maxLevel] > 0 && lift.waiting(over.to) + g.members.length < 44 && rng() < 0.6; } if (g.shift || (full(to) && lift.waiting(over.to) < 40)) { startRun(n, over); return; } }
+      if (full(to)) { if (elsewhere(g)) return; const near = lodge || halts[to], s = near && holdSpot(n, near.spots, g.id * 3); if (s) { standAt(n, s, 'lodge', clock + 25 + rng() * 45); uncross(n); return; } } // too long a line: a break first
       queueUp(n, to);
     }
+    // nobody is looking: a group that would only stand in a long line spends its day on another side of the hill
+    function elsewhere(g) { if (!high || g.belt || g.members.some((n) => (n.mode !== 'ski' && n.mode !== 'stand') || !unseen(n.x, n.z, 60))) return false; for (const n of g.members) { lift.leave(n); lift.upright(n); dropSpot(n); } g.top = 0; const was = shy; shy = true; let ok = false; for (let a = 0; a < 3 && !ok; a++) ok = place(g, 170); shy = was; if (!ok) { const n0 = g.members[0], l = routes.lifts[floor(rng() * routes.lifts.length)], r = l.runs.length ? pick(l.i, g) : null, len = r ? lenOf(r) : 0; if (len > 150) { const q = len * (0.1 + 0.5 * rng()); routes.at(r, q, at); if (unseen(at.x, at.z, 170)) { strew(g, r, q); ok = true; } } if (!ok) for (const n of g.members) standAt(n, null, 'lodge', clock + 5 + rng() * 5); return true; } return true; }
+    const chairBy = (n) => routes.lifts.reduce((m, o) => (!o.kind && far2(n, o.load) < far2(n, m.load) ? o : m), routes.lifts[0]).i;
     function plan(g) { // a group: go when everybody is up, or when waiting gets silly
       if (g.top === 0) return; let up = 0, coming = 0, still = true;
-      for (const n of g.members) if (n.day.state === 'top' && n.mode === 'stand' && n.route.lift === g.topLift) { up++; if (hypot(n.x - n.day.tx, n.z - n.day.tz) > 1.5) still = false; } else if (n.mode === 'lift' || n.mode === 'unload' || n.mode === 'board' || n.mode === 'fall' || n.mode === 'getup' || n.mode === 'queue') { if (n.route.lift === g.topLift) coming++; }
+      for (const n of g.members) if (n.day.state === 'top' && n.mode === 'stand' && n.route.lift === g.topLift) { up++; if (hypot(n.x - n.day.tx, n.z - n.day.tz) > 1.5) still = false; } else if (n.mode === 'lift' || n.mode === 'unload' || n.mode === 'board' || n.mode === 'fall' || n.mode === 'getup' || n.mode === 'queue' || n.mode === 'tram' || n.mode === 'tunnel') { if (n.route.lift === g.topLift) coming++; }
       if (!up) { g.top = 0; return; }
       const waited = clock - g.top; if ((coming && waited < (teach(g) ? 45 : 32)) || waited < g.pause || (!still && waited < 20)) return;
+      if (high && ((g.topLift === tramUp && tramDown >= 0 && g.members.length < 3 && rng() < 0.05) || !L(g.topLift).runs.length)) { const down = g.topLift === tramUp; g.top = 0; for (const n of g.members) if (n.day.state === 'top' && n.mode === 'stand') queueUp(n, down ? tramDown : chairBy(n)); return; } // only up for the view
       const run = pick(g.topLift, g); if (!run) return; let k = 0; g.top = 0; g.pause = 3 + rng() * 9;
       for (const n of g.members) if (n.day.state === 'top' && n.mode === 'stand' && n.route.lift === g.topLift) { n.day.state = 'off'; n.day.go = clock + 0.4 + k * (teach(g) ? 1.9 : 0.8 + rng() * 0.9); n.day.run = run; k++; }
     }
@@ -141,7 +154,9 @@
       if (d.group.belt && (d.state === 'bline' || d.state === 'belt') && onBelt(n, dt)) return;
       if (d.state === 'boff' && (r < 1.2 || clock - d.at > 12)) { const c = d.group.belt.c; startRun(n, routes.runs[c.runs[(d.group.id + d.runs) % c.runs.length]]); return; }
       if (d.state === 'off' && clock >= d.go) { startRun(n, d.run); return; }
-      if (d.state === 'lodge' && clock >= d.go) { queueUp(n, n.route.lift); return; }
+      if (d.state === 'lodge' && clock >= d.go && high && d.spot && d.spot.peak !== undefined) { const g = d.group; if (!(clock - g.offAt < 60)) { g.offAt = clock; g.off = pick(d.spot.peak, g); } d.run = g.off; n.route.lift = d.spot.peak; if (d.run) { d.state = 'off'; return; } }
+      if (d.state === 'lodge' && clock >= d.go && full(n.route.lift) && (d.waits = (d.waits || 0) + 1) < 9) { d.go = clock + 12 + rng() * 20; elsewhere(d.group); return; }
+      if (d.state === 'lodge' && clock >= d.go) { d.waits = 0; queueUp(n, n.route.lift); return; }
       wave(n, dt); let to = n.yaw; const five = clock - d.five; k.five = five > 0 && five < 1.2 ? min(1, five * 4, (1.2 - five) * 4) : 0;
       if (d.mate && r < 0.45) { const e = min(1, 3 * dt); n.x += dx * e; n.z += dz * e; n.v = n.vx = n.vz = 0; k.skate = 0; k.talk = 0; k.look *= 1 - e; to = d.yaw; }
       else if (r > 0.35) { // skate over there
@@ -211,7 +226,7 @@
 
     // ---------- neighbours: everybody on the snow near the player, in 4 m cells
     const HASH = 1024, head = new Int32Array(HASH), next = new Int32Array(512), hashed = [], key = (i, j) => ((i * 73856093) ^ (j * 19349663)) & (HASH - 1);
-    function sort() { head.fill(-1); hashed.length = 0; for (const n of list) if (n.near && n.mode !== 'lift' && n.mode !== 'board' && hashed.length < 512) { const i = hashed.length, k = key(floor(n.x / 4), floor(n.z / 4)); hashed.push(n); next[i] = head[k]; head[k] = i; } }
+    function sort() { head.fill(-1); hashed.length = 0; for (const n of list) if (n.near && n.mode !== 'lift' && n.mode !== 'board' && n.mode !== 'tunnel' && !(n.lc && n.lc.st === 'ride') && hashed.length < 512) { const i = hashed.length, k = key(floor(n.x / 4), floor(n.z / 4)); hashed.push(n); next[i] = head[k]; head[k] = i; } }
     function neighbours(x, z, r, out) {
       out = out || []; out.length = 0; const i1 = floor((x + r) / 4), j1 = floor((z + r) / 4), rr = r * r;
       for (let j = floor((z - r) / 4); j <= j1; j++) for (let i = floor((x - r) / 4); i <= i1; i++) for (let k = head[key(i, j)]; k >= 0; k = next[k]) { const n = hashed[k], dx = n.x - x, dz = n.z - z; if (floor(n.x / 4) === i && floor(n.z / 4) === j && dx * dx + dz * dz <= rr) out.push(n); }
@@ -234,7 +249,7 @@
 
     // ---------- one step of whatever they are doing
     function act(n, h, t) {
-      const was = n.mode;
+      const was = n.mode; refY = n.y;
       switch (was) {
         case 'ski': // (far away an instructor may leave no trail: then the class finds its own way down)
           if (n.near) ai.step(n, h, t, ctx); else { ai.far(n, h, t); const q = n.ai && n.ai.grp; if (q && q.lead === n && q.kind === 'class' && q.n) { if (q.n !== n.day.crumbs || n.v < 1) { n.day.crumbs = q.n; n.day.dry = 0; } else if (++n.day.dry > 12) q.n = 0; } } if (n.mode === 'ski' && (n.route.done || n.route.s >= lenOf(R(n)) - 5)) { finish(n); return; } break;
@@ -243,6 +258,7 @@
         case 'lift': lift.rideStep(n, h, t); if (n.near && n.day.wave > clock - 1) { wave(n, h); n.sk.look = (n.day.gaze || 0) * n.sk.wave; } break;
         case 'unload': lift.unloadStep(n, h, t); break;
         case 'fall': case 'getup': crash.step(n, h, t); break;
+        case 'tram': case 'tunnel': lift.carStep(n, h, t); break;
         default: stand(n, h);
       }
       if (n.mode !== was) turned(n, was);
@@ -252,9 +268,10 @@
       if (m === 'fall') { if (was !== 'getup') d.back = was; d.hit = clock + 60; dropSpot(n); return; }
       if (was === 'fall' || was === 'getup') { if (m === 'getup') return; d.hit = clock; const b = d.back; if (b === 'ski' && R(n)) { n.mode = 'ski'; d.state = 'ski'; } else if (b === 'unload') { n.mode = 'stand'; arrive(n); } else if (b === 'stand' && d.state === 'belt') n.mode = 'stand'; else if (b === 'stand' && d.state !== 'ski') { const go = max(d.go, clock + 3); standAt(n, null, d.state, go); } else if (d.group.belt) { n.mode = 'stand'; toBelt(n); } else queueUp(n, n.route.lift); return; }
       if (m === 'queue' && was === 'ski' && d.state === 'ski') finish(n);
+      if (m === 'tram' || m === 'tunnel') { d.state = 'lift'; return; }
       if (m === 'lift') { d.state = 'lift'; emit('load', n, 0.4); }
       if (m === 'stand' && (was === 'unload' || was === 'lift')) arrive(n);
-      if (m === 'ski' && (was === 'unload' || was === 'lift' || was === 'board' || was === 'queue')) { n.mode = 'stand'; arrive(n); }
+      if (m === 'ski' && (was === 'tram' || was === 'tunnel' || was === 'unload' || was === 'lift' || was === 'board' || was === 'queue')) { n.mode = 'stand'; arrive(n); }
     }
 
     // ---------- filling the hill
@@ -265,17 +282,19 @@
       for (const n of g.members) { startRun(n, run); routes.at(run, q, at); const o = clamp((teach(g) ? 0.15 : rng() - 0.5) * 0.9, -1, 1), w = (o < 0 ? at.wl : at.wr) * o; n.route.s = q; n.route.off = w; n.x = at.x + cos(at.yaw) * w; n.z = at.z + sin(at.yaw) * w; n.y = hAt(n.x, n.z); n.yaw = at.yaw; n.v = (n.p.vCruise || 6) * 0.8; n.vx = sin(at.yaw) * n.v; n.vz = -cos(at.yaw) * n.v; feet(n); if (n.ai) { n.ai.s = q; n.ai.lastX = NaN; } q = max(1, q - 3.5 - rng() * 3); }
     }
     function place(g, clear) { // drop a whole group into the middle of its day
-      const u = rng(), all = local || routes.lifts, cap = LEVELS[ability(g).p.maxLevel], fit = all.filter((l) => (LEVELS[l.level] || 0) <= cap), lifts = fit.length ? fit : all; if (local && !fit.length) return false; const some = () => { let w = 0; for (const l of lifts) w += l.motion.n; w *= rng(); for (const l of lifts) if ((w -= l.motion.n) <= 0) return l; return lifts[0]; };
+      const u = rng(), all = local || routes.lifts, cap = LEVELS[ability(g).p.maxLevel], fit = all.filter((l) => (LEVELS[l.level] || 0) <= cap), lifts = fit.length ? fit : all; if (local && !fit.length) return false;
+      if (high) { const own = lifts.filter((l) => (nursery[l.i] ? cap < 1 : cap < 2 || l.level !== 'novice' || rng() < 0.2) && lift.waiting(l.i) + (local ? 0.5 * bound[l.i] : 0) < min(most[l.i], local ? 16 : 22)); if (!own.length) return false; return settleIn(g, clear, u, cap, own, own); } return settleIn(g, clear, u, cap, fit, lifts); }
+    function settleIn(g, clear, u, cap, fit, lifts) { const some = () => { let w = 0; for (const l of lifts) w += size(l); w *= rng(); for (const l of lifts) if ((w -= size(l)) <= 0) return l; return lifts[0]; }, size = (l) => l.motion.n * (high && !l.kind && !nursery[l.i] && riding[l.i] + lift.waiting(l.i) < 10 ? 3 : 1), there = (T) => !T.kind || !(shy || local);
       if (u < 0.42) for (let k = 0; k < 14; k++) { // somewhere down a run, strung out behind the leader
-        const run = pick(some().i, g); if (!run) continue; const len = lenOf(run), s = 20 + rng() * (len - 60); routes.at(run, s, at); if (!away(at.x, at.z, clear)) continue; strew(g, run, s);
+        const run = pick(some().i, g); if (!run) continue; const len = lenOf(run); if (len < 90) continue; const s = 20 + rng() * (len - 60); routes.at(run, s, at); if (!away(at.x, at.z, clear)) continue; strew(g, run, s);
         return true; }
       if (u < 0.82) for (let k = 0; k < 14; k++) { // on a chair, side by side
-        const T = some(), v = 0.03 + rng() * 0.92, m = T.motion; m.pose(v * m.upLen, at); if (!away(at.x, at.z, clear)) continue;
+        const T = some(), v = 0.03 + rng() * 0.92, m = T.motion; if (!there(T)) continue; m.pose(v * m.upLen, at); if (!away(at.x, at.z, clear)) continue;
         for (let i = 0; i < g.members.length; i += T.seats) { const part = g.members.slice(i, i + T.seats); if (lift.seat(part, T.i, clock, clamp(v - i * 0.01, 0, 1)) || (!shy && lift.seat(part, T.i, clock, rng()))) for (const n of part) n.day.state = 'lift'; else if (!i && !away(T.load.x, T.load.z, clear)) return false; else for (const n of part) { n.route.lift = T.i; if (i && shy) { const m = g.members[0]; n.x = m.x; n.z = m.z; standAt(n, null, 'top', 0); arrive(n); n.x = n.day.tx; n.z = n.day.tz; n.y = hAt(n.x, n.z); feet(n); } else wait(n, T.i); } }
         return true; }
-      if (u < 0.93 || !lodges.length) { const T = some(); if (!away(T.load.x, T.load.z, shy ? clear : min(clear, 60)) || lift.waiting(T.i) > 14) return false; for (const n of g.members) wait(n, T.i); return true; }
+      if (u < 0.93 || !lodges.length) { const T = some(); if (!there(T) || !away(T.load.x, T.load.z, shy ? clear : min(clear, 60)) || lift.waiting(T.i) > 14) return false; for (const n of g.members) wait(n, T.i); return true; }
       const o = lodges[floor(rng() * lodges.length)], k = floor(rng() * o.spots.length), go = clock + 10 + rng() * 80; if (((LEVELS[o.lift.level] || 0) > cap && fit.length) || (shy && !away(o.spots[k].x, o.spots[k].z, clear))) return false;
-      for (const n of g.members) { const s = holdSpot(n, o.spots, k); if (!s) { wait(n, o.lift.i); continue; } n.x = s.x; n.z = s.z; n.yaw = rng() * TAU; n.route.lift = o.lift.i; standAt(n, s, 'lodge', go + rng() * 4); n.y = hAt(n.x, n.z); feet(n); } return true;
+      for (const n of g.members) { const s = holdSpot(n, o.spots, k); if (!s) { wait(n, o.lift.i); continue; } n.x = s.x; n.z = s.z; n.yaw = rng() * TAU; n.route.lift = o.lift.i; standAt(n, s, 'lodge', go + rng() * 4); if (s.peak !== undefined) n.day.spot = s; n.y = hAt(n.x, n.z); feet(n); } return true;
     }
     const wait = (n, li) => { n.route.lift = li; queueUp(n, li); lift.line(n, li, clock); };
     function add(k, clear) { // k more people, in the groups they came with
@@ -286,12 +305,12 @@
     // ---------- where the player is; a sudden move or a clock jump needs some tidying
     let px = 0, pz = 0;
     function look(dt) {
-      const on = !!(skier && skier.active), e = on ? skier.eye : engine.camera, x = e.x, z = e.z, k = dt > 1e-4 ? 1 / dt : 0; player.on = on; player.mode = on ? skier.mode : 'fly'; player.yaw = e.yaw || 0;
+      const on = !!(skier && skier.active), e = on ? skier.eye : engine.camera, x = e.x, z = e.z, k = dt > 1e-4 ? 1 / dt : 0; player.on = on; player.mode = !on ? 'fly' : skier.mode === 'tram' || skier.mode === 'tunnel' ? 'lift' : skier.mode; player.yaw = e.yaw || 0;
       const jump = !started || hypot(x - px, z - pz) > 12 + 60 * dt; player.vx = jump ? 0 : (x - px) * k; player.vz = jump ? 0 : (z - pz) * k; player.x = px = x; player.z = pz = z; player.y = on ? e.y - 1.5 : e.y; return jump && on;
     }
     function clearFor() { // the player has just appeared: nobody within arm's reach, and an open view ahead
       const fx = sin(player.yaw), fz = -cos(player.yaw);
-      for (const n of list) { if (n.mode === 'lift' || n.mode === 'board') continue; const dx = n.x - player.x, dz = n.z - player.z, r = hypot(dx, dz); if (r > CLEAR * 1.6) continue; const ahead = dx * fx + dz * fz, side = abs(dx * -fz + dz * fx); if (r > 2.5 && !(ahead > 0 && ahead < CLEAR && side < 3)) continue;
+      for (const n of list) { if (n.mode === 'lift' || n.mode === 'board' || n.mode === 'tram' || n.mode === 'tunnel') continue; const dx = n.x - player.x, dz = n.z - player.z, r = hypot(dx, dz); if (r > CLEAR * 1.6) continue; const ahead = dx * fx + dz * fz, side = abs(dx * -fz + dz * fx); if (r > 2.5 && !(ahead > 0 && ahead < CLEAR && side < 3)) continue;
         if (n.mode === 'ski' && R(n)) { n.route.s = min(lenOf(R(n)) - 8, n.route.s + 35); routes.at(R(n), n.route.s, at); n.x = at.x; n.z = at.z; } else { const s = (dx * -fz + dz * fx) >= 0 ? 1 : -1; for (let q = 4; q < 14; q++) { const x = player.x - fz * s * q - fx * 2, z = player.z + fx * s * q - fz * 2; if (open(x, z, 0.6)) { n.x = x; n.z = z; break; } } n.day.tx = n.x; n.day.tz = n.z; if (n.mode === 'fall' || n.mode === 'getup') { n.mode = 'stand'; n.fall = null; } }
         n.y = hAt(n.x, n.z); feet(n); }
     }
@@ -305,9 +324,9 @@
     let local = null;
     function gather(cut, tries) { // cut: the player has just jumped here, so nothing can be seen to change
       if (!player.on || W * D < 6e6) return; let c = 0; for (const n of list) { const dx = n.x - player.x, dz = n.z - player.z; n.day.dist = dx * dx + dz * dz; if (n.day.dist < 490000) c++; }
-      local = routes.lifts.filter((l) => mid(l) < 420); if (!local.length) { local = null; return; } shy = !cut;
-      for (let k = 0; k < tries && c < list.length * 0.62; k++) { const g = groups[floor(rng() * groups.length)]; if (!g || g.belt || !g.members.length || g.members.some((n) => n.day.dist < 810000 || n.mode === 'board' || n.mode === 'unload' || n.mode === 'fall')) continue;
-        const home = g.members[0].route.lift; for (const n of g.members) { lift.leave(n); dropSpot(n); } g.top = 0; let ok = false; for (let a = 0; a < 3 && !ok; a++) ok = place(g, cut ? 25 : 170); if (!ok) { const m = shy; shy = false; for (const n of g.members) wait(n, home); shy = m; } else for (const n of g.members) n.day.dist = 0; c += g.members.length; if (!cut) break; }
+      local = routes.lifts.filter((l) => !l.kind && mid(l) < 420); if (!local.length) { local = null; return; } shy = !cut; if (high) tally();
+      for (let k = 0; k < tries && c < list.length * (high ? 0.45 : 0.62); k++) { const g = groups[floor(rng() * groups.length)]; if (!g || g.belt || !g.members.length || g.members.some((n) => n.day.dist < 810000 || n.mode === 'tram' || n.mode === 'board' || n.mode === 'unload' || n.mode === 'fall')) continue;
+        const home = g.members[0].route.lift; for (const n of g.members) { lift.leave(n); if (high) lift.upright(n); dropSpot(n); } g.top = 0; let ok = false; for (let a = 0; a < 3 && !ok; a++) ok = place(g, cut ? 25 : 170); if (!ok) { const m = shy; shy = false; const r = high ? pick(home, g) : null, l = r ? lenOf(r) : 0; if (l > 150) strew(g, r, 30 + rng() * (l - 90)); else for (const n of g.members) wait(n, home); shy = m; } else for (const n of g.members) n.day.dist = 0; c += g.members.length; if (!cut) break; }
       local = null; shy = false;
     }
 
@@ -328,9 +347,26 @@
         if (!g) return; const tail = g.members.length * 6; let s = -1;
         if (cut) s = s0 + 25 + tail + rng() * min(420, len - s0 - 90 - tail); else if (rng() < 0.3 && s0 > 90 && ability(g).p.vCruise > v * 0.9) { const q = s0 - 55; routes.at(run, q, at); if (unseen(at.x, at.z, 45)) s = q; }
         if (s < 0) for (let q = s0 + 130 + tail; q < min(s0 + 640, len - 60); q += 35) { routes.at(run, q, at); if (!unseen(at.x, at.z, 110)) continue; routes.at(run, q - tail, at); if (unseen(at.x, at.z, 90)) { s = q; break; } }
-        if (s < 5 || s > len - 50) continue; for (const n of g.members) lift.leave(n); g.top = 0; strew(g, run, s); for (const n of g.members) n.day.dist = 0;
+        if (s < 5 || s > len - 50) continue; for (const n of g.members) { lift.leave(n); if (high) lift.upright(n); } g.top = 0; strew(g, run, s); for (const n of g.members) n.day.dist = 0;
       }
     }
+
+    // whoever waits for the tram or comes to it does not ride alone: people from the far side of the hill turn up in time
+    const docks = tramUp < 0 ? null : [cars[tramUp], cars[tramDown]].map((c) => { const q = c.L.load; return { x: q.x, z: q.z, i: c.L.i }; }), feeders = tramUp < 0 ? [] : routes.runs.filter((r) => r.to === tramUp && lenOf(r) > 700);
+    const stranger = (min2) => { for (let k = 0; k < 30; k++) { const g = groups[floor(rng() * groups.length)]; if (g && !g.belt && g.members.length && g.members.length < 6 && LEVELS[ability(g).p.maxLevel] > 0 && g.members.every((n) => (n.mode === 'ski' || n.mode === 'lift' || n.mode === 'stand' || n.mode === 'queue') && n.day.dist > min2 && unseen(n.x, n.z, 400))) return g; } return null; };
+    const fetch = (g) => { for (const n of g.members) { lift.leave(n); lift.upright(n); dropSpot(n); n.day.dist = 0; } g.top = 0; };
+    function company2(cut) {
+      if (!docks || !player.on || !want) return; const all = Math.min(46, want * 0.16), [base, top] = docks, a = hypot(player.x - base.x, player.z - base.z), b = hypot(player.x - top.x, player.z - top.z); if (a > 420 && b > 260) return;
+      if (a < 420) { if (!cut && cars[tramUp].calling >= 0) return; tally(); // not while they are boarding
+        const hidden2 = cut || unseen(base.x, base.z, 45); for (let k = 0; k < (hidden2 ? 14 : 1) && lift.waiting(tramUp) + 0.8 * bound[tramUp] < all; k++) { const g = stranger(250000); if (!g) return; // out of sight straight into the hall, otherwise in from the slope
+          if (hidden2) { fetch(g); for (const n of g.members) wait(n, tramUp); tally(); continue; } let ok = false; for (let j = 0; j < 8 && !ok && feeders.length; j++) { const r = feeders[floor(rng() * feeders.length)], s = lenOf(r) - 90 - rng() * 330; routes.at(r, s, at); if (!unseen(at.x, at.z, 60)) continue; fetch(g); strew(g, r, s); ok = true; } if (!ok) return; } }
+      else { const w = lift.seatsIn(tramUp, clock); for (let k = 0; k < 10 && w && w.n + k < all && hypot(w.x - player.x, w.z - player.z) > 480; k++) { const g = stranger(250000); if (!g) return; fetch(g); if (!lift.seat(g.members, tramUp, clock, 0)) { strew(g, feeders[0], 60); return; } for (const n of g.members) n.day.state = 'lift'; w.n += g.members.length - 1; } // on its way up, still far off
+        if (lift.waiting(tramDown) < 9 && unseen(top.x, top.z, 60)) { const g = stranger(250000); if (g) { fetch(g); for (const n of g.members) wait(n, tramDown); } } }
+    }
+
+    function topUp() { // a chairlift that has run almost empty, out of the player's sight, gets a group from where there are plenty
+      if (!player.on) return; tally(); const L0 = routes.lifts.filter((l) => !l.kind && !nursery[l.i] && riding[l.i] + lift.waiting(l.i) < 9); if (!L0.length) return; const l = L0[floor(rng() * L0.length)], v = 0.05 + 0.6 * rng(); l.motion.pose(v * l.motion.upLen, at); if (hypot(at.x - player.x, at.z - player.z) < 420) return;
+      const g = stranger(160000); if (!g || g.members.length > l.seats || (LEVELS[l.level] || 0) > LEVELS[ability(g).p.maxLevel]) return; const i = g.members[0].route.lift; if (g.members[0].mode === 'lift' && riding[i] < 16) return; fetch(g); if (lift.seat(g.members, l.i, clock, v)) for (const n of g.members) n.day.state = 'lift'; else for (const n of g.members) wait(n, l.i); }
 
     // ---------- the frame
     const prof = (k, t0) => { const p = crowd.profile, t1 = crowd.now(); if (p) p[k] = (p[k] || 0) + t1 - t0; return t1; };
@@ -338,7 +374,7 @@
       if (!ready) return; dt = Number.isFinite(dt) ? max(0, dt) : 0; const skip = started && abs(t - clock - dt) > 0.3; if (!started) clock = t;
       const landed = look(dt); if (!started) { started = true; want = counts[crowd.level]; fill(player.on ? 14 : 30); }
       if (started && t < clock - 0.3 && list.length) { const hits = stats.hits; reset(); stats.hits = hits; step(dt, t); return; } // the clock was set back: a new day
-      if (skip) { clock = t; reseat(); } if (landed) { gather(true, 160); company(true); clearFor(); }
+      if (skip) { clock = t; reseat(); } if (landed) { gather(true, 160); company(true); if (high) company2(true); clearFor(); }
       if (dt > 0.7) { let left = min(dt, 20); if (dt > 20) { clock = t - 20; reseat(); } else clock = t - dt; for (const n of list) n.near = false; while (left > 1e-6) { const h = min(0.5, left); clock += h; left -= h; for (const n of list) act(n, h, clock); if (left < 0.01) break; } think(h0); clock = t; return; }
       if (!list.length && !want) { clock = t; if (stats.total) think(0); stats.near = 0; return; }
       const from = t - dt; frame++;
@@ -353,7 +389,7 @@
       if (warm < routes.runs.length && frame % 5 === 0 && ai.pathOf) ai.pathOf(routes.runs[warm++]); // get the runs ready one by one, not at the moment someone picks one
       think(dt);
     }
-    let warm = 0; const ROPE = { queue: 1, board: 1, lift: 1, unload: 1 }; const h0 = 0.5;
+    let warm = 0; const ROPE = { queue: 1, board: 1, lift: 1, unload: 1, tram: 1, tunnel: 1 }; const h0 = 0.5;
     const mates = [], hot = [];
     function drift(n, dt) { const x = n.vx * dt, y = n.vy * dt, z = n.vz * dt; n.x += x; n.y += y; n.z += z; for (let i = 0; i < 2; i++) { const f = n.feet[i]; f.x += x; f.y += y; f.z += z; } if (n.seatY !== undefined) n.seatY += y; } // between two updates: straight on
     function touch(t, dt) {
@@ -362,11 +398,11 @@
     }
     function think(dt) {
       life(dt); if (list.length) for (let i = frame % 60; i < list.length; i += 60) unstick(list[i]);
-      let ski = 0, ride = 0, q = 0, down = 0, st = 0; for (const n of list) { const m = n.mode; if (m === 'ski') ski++; else if (m === 'lift' || m === 'board' || m === 'unload') ride++; else if (m === 'queue') q++; else if (m === 'stand') st++; else down++; n.day.was = m; }
+      let ski = 0, ride = 0, q = 0, down = 0, st = 0; for (const n of list) { const m = n.mode; if (m === 'ski') ski++; else if (m === 'lift' || m === 'board' || m === 'unload') ride++; else if (m === 'queue') q++; else if (m === 'tunnel' || (m === 'tram' && n.lc && n.lc.st === 'ride')) ride++; else if (m === 'tram') q++; else if (m === 'stand') st++; else down++; n.day.was = m; }
       stats.total = list.length; stats.skiing = ski; stats.riding = ride; stats.queueing = q; stats.down = down; stats.standing = st;
       for (let i = frame % 12; i < groups.length; i += 12) { plan(groups[i]); party(groups[i]); if (groups[i] && groups[i].next) fives(groups[i]); }
       if (list.length < want && frame % 20 === 0) { shy = player.on; add(4, player.on ? 110 : 160); shy = false; }
-      if (list.length > want && frame % 10 === 0) thin(); else if (frame % 150 === 75) gather(false, 12); if (frame % 80 === 30) company(false);
+      if (list.length > want && frame % 10 === 0) thin(); else if (frame % 150 === 75) gather(false, 12); if (frame % 80 === 30) company(false); if (high && frame % 200 === 130) company2(false); if (high && frame % 300 === 170) topUp();
     }
     function thin() { const fx = sin(player.yaw), fz = -cos(player.yaw); for (let i = list.length - 1; i >= 0 && list.length > want; i--) { const n = list[i], dx = n.x - player.x, dz = n.z - player.z, r = hypot(dx, dz); if (r > 320 || (r > 45 && dx * fx + dz * fz < -5)) remove(n); } }
     function fill(clear) { for (let a = 0; a < 8 && list.length < want; a++) add(want - list.length, clear); staffBelts(); }

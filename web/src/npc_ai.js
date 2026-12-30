@@ -30,7 +30,7 @@
   const MU = 0.035, SUB = 1 / 28;
 
   NV.npcAI = function (world, engine, routes, models) {
-    const W = engine.W || 2000, D = engine.D || 2000, hAt = engine.heightAt;
+    const W = engine.W || 2000, D = engine.D || 2000, deck = NV.npcFloor ? NV.npcFloor(engine, models) : null; let refY = 1e9; const hAt = deck ? (x, z) => deck(x, z, refY) : engine.heightAt; // refY: where his feet are, to tell a bridge from what is under it
 
     // ---------- distance to the nearest tree, tower or wall: one byte per 2 m cell, in 0.1 m
     const CELL = 2, NX = Math.ceil(W / CELL), NZ = Math.ceil(D / CELL), field = new Uint8Array(NX * NZ).fill(255);
@@ -41,11 +41,13 @@
       const edge = (a, b) => { const n = Math.ceil(hypot(b[0] - a[0], b[1] - a[1]) / 1.5) || 1; for (let i = 0; i <= n; i++) put(mix(a[0], b[0], i / n), mix(a[1], b[1], i / n), 0.3); };
       const poly = (p, open) => { for (let i = 0; i < p.length - (open ? 1 : 0); i++) edge(p[i], p[(i + 1) % p.length]); };
       for (const l of world.lifts || []) if (l.type === 'chair_lift') for (const q of l.pts) put(q[0], q[1], 0.6);
-      for (const b of world.buildings || []) poly(b.pts);
+      for (const b of world.buildings || []) if (b.solid !== false) poly(b.pts);
+      if (deck && models.tram && models.tram.docks) for (const k of ['base', 'top']) { const K = models.tram.docks[k]; for (const q of K.rects || []) if (!q.mouth) for (let x = q.a0; x <= q.a1; x += 1) for (let v = q.v0; v <= q.v1; v += 1) { const p = K.at(x, v); put(p[0], p[1], 0.3); } } // the tram halls are for walking
       for (const q of (models && models.solids) || []) { const p = Array.isArray(q) ? q : q.pts || q.p; if (p) poly(p, q.line); else if (q.r > 0) put(q.x, q.z, q.r); }
       for (let j = 0, k = 0; j < NZ; j++) for (let i = 0; i < NX; i++, k++) { let v = field[k]; if (i && field[k - 1] + 20 < v) v = field[k - 1] + 20; if (j) { const u = k - NX; if (field[u] + 20 < v) v = field[u] + 20; if (i && field[u - 1] + 28 < v) v = field[u - 1] + 28; if (i < NX - 1 && field[u + 1] + 28 < v) v = field[u + 1] + 28; } field[k] = v; }
       for (let j = NZ - 1, k = NX * NZ - 1; j >= 0; j--) for (let i = NX - 1; i >= 0; i--, k--) { let v = field[k]; if (i < NX - 1 && field[k + 1] + 20 < v) v = field[k + 1] + 20; if (j < NZ - 1) { const u = k + NX; if (field[u] + 20 < v) v = field[u] + 20; if (i && field[u - 1] + 28 < v) v = field[u - 1] + 28; if (i < NX - 1 && field[u + 1] + 28 < v) v = field[u + 1] + 28; } field[k] = v; }
     })();
+    if (deck) for (const d of deck.decks) if (d.axis) { const { a, u, long, wide } = d.axis; for (let s = 0; s <= long; s += 0.7) for (let w = -wide / 2; w <= wide / 2; w += 0.7) { const k = floor((a[1] + u[1] * s + u[0] * w) / CELL) * NX + floor((a[0] + u[0] * s - u[1] * w) / CELL), v = max(8, (wide / 2 - abs(w)) * 10); if (field[k] < v) field[k] = v; } } // on a bridge the rails are close: that is all right
     const cg = { x: 0, z: 0 }; // way out of the trees, set by clear()
     function clear(x, z) {
       const u = clamp(x / CELL - 0.5, 0, NX - 1.01), v = clamp(z / CELL - 0.5, 0, NZ - 1.01), i = floor(u), j = floor(v), fx = u - i, fz = v - j, k = j * NX + i, a = field[k], b = field[k + 1], c = field[k + NX], d = field[k + NX + 1];
@@ -71,7 +73,9 @@
       }
       const shrink = (A, s) => { const B = A.slice(); for (let i = 0; i < n; i++) for (let j = max(0, i - 2); j <= min(n - 1, i + 2); j++) { const v = A[j] - s * max(0, abs(i - j) - 1) * 1.2; if (s * v < s * B[i]) B[i] = v; } return B; }; // see a narrowing coming
       const lo = shrink(LO, -1), hi = shrink(HI, 1); for (let i = 0; i < n; i++) if (hi[i] - lo[i] < 2) { const m = (LO[i] + HI[i]) / 2; lo[i] = m - 1; hi[i] = m + 1; }
-      const H = F(); for (let i = 0; i < n; i++) { const m = (lo[i] + hi[i]) / 2; H[i] = hAt(X[i] - TZ[i] * m, Z[i] + TX[i] * m); }
+      if (deck) for (let i = 0; i < n; i++) { const M = deck.middle(X[i], Z[i], 3); if (!M) continue; const c = -(M.x - X[i]) * TZ[i] + (M.z - Z[i]) * TX[i]; // a bridge: one behind the other over the middle, and lined up before it begins
+        for (let j = max(0, i - 14); j <= min(n - 1, i + 3); j++) { const w = 1 + max(0, abs(i - j) - 4) * 0.8; lo[j] = max(lo[j], c - w); hi[j] = min(hi[j], c + w); if (hi[j] - lo[j] < 1.8) { lo[j] = c - 0.9; hi[j] = c + 0.9; } } }
+      const H = F(); for (let i = 0; i < n; i++) { const m = (lo[i] + hi[i]) / 2; refY = i ? H[i - 1] : 1e9; H[i] = hAt(X[i] - TZ[i] * m, Z[i] + TX[i] * m); }
       for (let i = 0; i < n; i++) { const a = max(0, i - 2), b = min(n - 1, i + 2); SL[i] = (H[a] - H[b]) / ((b - a) * step || 1); }
       p = { n, X, Z, TX, TZ, LO: lo, HI: hi, SL, len, step }; paths.set(run, p); return p;
     }
@@ -213,7 +217,7 @@
 
     // ==================== near
     function step(npc, dt, t, ctx) {
-      if (!(dt > 0)) return; const a = mind(npc); dt = min(dt, 0.6); const p = enter(npc, a, dt), n = Math.ceil(dt / SUB), h = dt / n;
+      if (!(dt > 0)) return; const a = mind(npc); dt = min(dt, 0.6); const p = enter(npc, a, dt); refY = npc.y; const n = Math.ceil(dt / SUB), h = dt / n;
       a.think -= dt; if (a.think <= 0) { const e = 0.17 + 0.06 * rnd(a); a.think = e; locate(p, a, npc.x, npc.z); social(npc, a, p, e, ctx); if (a.act !== 'rest' && a.act !== 'check') lookOut(npc, a, ctx); if (a.s > a.segEnd) segment(a, p); }
       for (let k = 0; k < n; k++) move(npc, a, p, h);
       a.far = false; a.lastX = npc.x; a.lastZ = npc.z; a.lastY = npc.y; if (a.grp && a.grp.lead === npc && a.grp.kind === 'class') drop(a.grp, npc.x, npc.z);
@@ -222,13 +226,13 @@
     }
 
     function move(npc, a, p, h) {
-      const S = a.S, v = a.v; locate(p, a, npc.x, npc.z); surf(npc.x, npc.z);
+      refY = npc.y; const S = a.S, v = a.v; locate(p, a, npc.x, npc.z); surf(npc.x, npc.z);
       const slope = hypot(g.x, g.z), left = p.len - a.s; let half = radius(a, v); at(p, a.s + 6 + v * 0.8, Q);
-      const lo = max(P.lo, Q.lo), hi = min(P.hi, Q.hi), mid = (P.lo + P.hi) / 2, lost = a.off < P.lo - 5 || a.off > P.hi + 5, pull = a.act === 'pull', still = a.act === 'rest' || a.act === 'check';
+      const lo = max(P.lo, Q.lo), hi = min(P.hi, Q.hi), mid = (P.lo + P.hi) / 2, slim = P.hi - P.lo < 2.6 && Q.hi - Q.lo < 2.6, lost = a.off < P.lo - 5 || a.off > P.hi + 5, pull = a.act === 'pull', still = a.act === 'rest' || a.act === 'check';
       a.avT -= h; a.em -= h; a.hold -= h; a.turnT += h;
       // which line
       const inn = min(2 + half * 0.35, (P.hi - P.lo) * 0.35); let line = a.avT > 0 ? a.av : mix(mid, a.lane > 0 ? P.hi - inn : P.lo + inn, abs(a.lane)); if (left < 60) line = mix(0, line, left / 60);
-      if (pull) line = a.side > 0 ? min(Q.hi, P.hi) - 0.8 : max(Q.lo, P.lo) + 0.8; line = clamp(line, P.lo + 0.6, P.hi - 0.6); a.line += clamp(line - a.line, -3.2 * h, 3.2 * h) * (pull ? 1.8 : 1);
+      if (pull) line = a.side > 0 ? min(Q.hi, P.hi) - 0.8 : max(Q.lo, P.lo) + 0.8; line = clamp(line, P.lo + 0.6, P.hi - 0.6); if (deck && slim) line = mid; a.line += clamp(line - a.line, -3.2 * h, 3.2 * h) * (pull ? 1.8 : 1);
       const L = 9 + v * 1.6, q = still ? null : tail(npc, a); at(p, a.s + L, Q); let tx = Q.x - Q.tz * a.line - npc.x, tz = Q.z + Q.tx * a.line - npc.z; if (a.s + L > p.len) { const e = a.s + L - p.len; tx += Q.tx * e; tz += Q.tz * e; }
       const l = hypot(tx, tz) || 1; a.Dx = tx / l; a.Dz = tz / l; const Dy = atan2(a.Dx, -a.Dz), rel = wrap(a.d - Dy); a.rel = rel;
 
@@ -276,7 +280,7 @@
       }
       if (a.pole > 0) { a.pole += h / (v < 1.6 ? 0.95 : 0.62); if (a.pole >= 1) a.pole = 0; }
       a.v = clamp(v + acc * h, 0, 27); if (pull && a.v < 0.35 && a.actT > 0.6) { a.act = 'rest'; a.actT = 0; a.v = 0; a.d = wrap(a.d + a.slip); a.slip = 0; a.w = 0; } if (still && v < 0.3) a.v = 0;
-      npc.vx = fx * a.v; npc.vz = fz * a.v; npc.x = clamp(npc.x + npc.vx * h, 6, W - 7); npc.z = clamp(npc.z + npc.vz * h, 6, D - 7);
+      const x0 = npc.x, z0 = npc.z; npc.vx = fx * a.v; npc.vz = fz * a.v; npc.x = clamp(npc.x + npc.vx * h, 6, W - 7); npc.z = clamp(npc.z + npc.vz * h, 6, D - 7);
       a.va += (a.v * cos(rel) - a.va) * ez(1.2); if (still || pull) a.va = min(a.va, a.v);
 
       // never inside a tree
@@ -284,6 +288,8 @@
       // stuck: side-step back to the run
       if (!still && !pull) { a.stuck += h; if (abs(a.s - a.stuckS) > 1.5) { a.stuckS = a.s; a.stuck = 0; a.freeT = 0; } if (a.stuck > (vT > 0.7 ? 5 : 12) && !(q && q.lead.v < 0.4)) { a.freeT += h; at(p, a.s + 3, Q); const m = (Q.lo + Q.hi) / 2, X = Q.x - Q.tz * m - npc.x, Z = Q.z + Q.tx * m - npc.z, e = hypot(X, Z) || 1, k = min(1, a.freeT) * (0.9 + 0.1 * a.freeT) * h; npc.x += (X / e) * k; npc.z += (Z / e) * k; a.d = wrap(a.d + clamp(wrap(atan2(X, -Z) - a.d), -1.4 * h, 1.4 * h)); a.skate = a.skate || 0.001; } } else a.stuck = 0;
 
+      if (deck && P.hi - P.lo < 2.6) { const M = deck.middle(npc.x, npc.z, 4.5); if (M) { const X = M.x - npc.x, Z = M.z - npc.z, e = hypot(X, Z); if (e > 1.2) { const k = min(e - 1.2, 1.7 * h) / e; npc.x += X * k; npc.z += Z * k; if (e > 1.9) a.v = min(a.v, max(1.2, a.v * (1 - 2 * h))); } } }
+      if (deck && !a.air && y0 - engine.heightAt(x0, z0) > 0.4 && hAt(npc.x, npc.z) < y0 - 0.5) { const M = deck.middle(x0, z0) || P, X = M.x - x0, Z = M.z - z0, e = hypot(X, Z) || 1, k = min(e, 1.6 * h); npc.x = x0 + (X / e) * k + P.tx * 0.6 * h; npc.z = z0 + (Z / e) * k + P.tz * 0.6 * h; if (hAt(npc.x, npc.z) < y0 - 0.5) { npc.x = x0 + (X / e) * k; npc.z = z0 + (Z / e) * k; } a.v *= 1 - 3 * h; a.d = wrap(a.d + clamp(wrap(atan2(P.tx + X * 0.4, -P.tz - Z * 0.4) - a.d), -4 * h, 4 * h)); } // the rail of a bridge
       // up and down: over a sharp roll at speed the skis leave the snow for a moment
       const y = max(hAt(npc.x, npc.z), g.y + g.x * npc.vx * h + g.z * npc.vz * h - 0.25), vs = (y - y0) / h;
       if (a.v > 7.5 && a.lift !== 0 && abs(y - y0) < 3) { a.vy = max(a.vy - G * h, a.air ? -30 : -99); const fly = y0 + a.vy * h; if (fly > y + (a.air ? 0 : 0.05)) { npc.y = fly; a.air += h; } else { if (a.air > 0.12) a.dip = min(1, a.dip + 0.35 + a.air * 0.6); npc.y = y; a.vy = mix(a.vy < vs ? vs : a.vy, vs, 0.5); a.air = 0; } }
@@ -322,7 +328,7 @@
 
     // ==================== far
     function far(npc, dt, t) {
-      if (!(dt > 0)) return; const a = mind(npc); dt = min(dt, 1); const p = enter(npc, a, dt), S = a.S; if (a.s > a.segEnd) segment(a, p); at(p, a.s, P);
+      if (!(dt > 0)) return; const a = mind(npc); dt = min(dt, 1); const p = enter(npc, a, dt); refY = npc.y; const S = a.S; if (a.s > a.segEnd) segment(a, p); at(p, a.s, P);
       if (!a.far) { a.far = true; a.d = fin(npc.yaw, a.d); const am = swing(a, P), s = clamp((a.off - a.line) / (am || 1), -1, 1), f = Math.asin(s); a.phase = cos(a.d - atan2(P.tx, -P.tz)) > 0 && wrap(a.d - atan2(P.tx, -P.tz)) < 0 ? PI - f : f; a.fresh = true; a.amp = am; a.vf = a.v; a.em = 0; a.air = 0; npc.air = false; }
       a.think -= dt; if (a.think <= 0) { const e = 0.5 + 0.2 * rnd(a); social(npc, a, p, e - a.think, null); a.think = e; }
       const left = p.len - a.s, still = a.act === 'rest' || a.act === 'check', mid = (P.lo + P.hi) / 2, inn = (P.hi - P.lo) * 0.25, q = still ? null : tail(npc, a), sl = max(P.sl, 0);

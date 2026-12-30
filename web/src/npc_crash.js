@@ -27,10 +27,10 @@
     pairFall: 4.2, pairWait: 25,              // m/s, s between two NPC tumbles anywhere on the hill
     stop: 2.25,                               // s: everybody has come to rest by now
   };
-  const FIXED = { queue: 1, board: 1, unload: 1 }; // the lift code places them: they may be leaned on, not moved
+  const FIXED = { queue: 1, board: 1, unload: 1, tram: 1, tunnel: 1 }; // the lift code places them: they may be leaned on, not moved
 
-  NV.npcCrash = function (world, engine) {
-    const hAt = engine.heightAt, W = engine.W || 2000, D = engine.D || 2000, out = { x: 0, z: 0, nx: 0, nz: 0 };
+  NV.npcCrash = function (world, engine, models) {
+    const HIGH = !!(world && world.bowls && world.bowls.length), deck = NV.npcFloor ? NV.npcFloor(engine, models) : null, W = engine.W || 2000, D = engine.D || 2000, out = { x: 0, z: 0, nx: 0, nz: 0 }; let refY = -1e9; const hAt = deck ? (x, z) => deck(x, z, refY) : engine.heightAt;
     let lastPair = -99, lastWhoa = -99, now = 0, before = 0, who = null; // who: the player's skier, once met
     const tick = (t) => { if (t !== now) { before = now; now = t; } };
     const rnd = (n, k) => { let a = (Math.imul((n.seed | 0) + 17, 0x9e3779b1) ^ Math.imul((n.falls | 0) * 7 + k + 1, 0x85ebca6b)) >>> 0; a = Math.imul(a ^ (a >>> 15), a | 1); a ^= a + Math.imul(a ^ (a >>> 7), a | 61); return ((a ^ (a >>> 14)) >>> 0) / 4294967296; };
@@ -42,7 +42,7 @@
     // trunks, posts and walls: the skier's own list; without it, the trees
     let grid = null;
     function solid(x, z, r) {
-      if (engine.pushOut) return engine.pushOut(x, z, r, out);
+      if (engine.pushOut) return deck ? engine.pushOut(x, z, r, out, refY) : engine.pushOut(x, z, r, out);
       const T = engine.trees; if (!grid) { grid = new Map(); for (let i = 0; i < T.length; i += 5) { const k = floor(T[i + 2] / 4) * 4096 + floor(T[i] / 4), l = grid.get(k); if (l) l.push(i); else grid.set(k, [i]); } }
       let hit = false; out.x = x; out.z = z; const a = floor(x / 4), b = floor(z / 4);
       for (let j = -1; j < 2; j++) for (let i = -1; i < 2; i++) for (const q of grid.get((b + j) * 4096 + a + i) || []) { const dx = out.x - T[q], dz = out.z - T[q + 2], d = hypot(dx, dz) || 1e-6, R = r + 0.18 + T[q + 3] * 0.007; if (d < R) { hit = true; out.nx = dx / d; out.nz = dz / d; out.x = T[q] + out.nx * R; out.z = T[q + 2] + out.nz * R; } }
@@ -53,7 +53,7 @@
     // ---------- the fall
     const offSeat = (n) => !!n.sk && num(n.sk.sit) > 0.06; // still sliding off the chair
     function knock(n, q, t) {
-      const m = n.mode; if (m === 'lift' || m === 'board' || (m === 'unload' && offSeat(n)) || m === 'fall' || m === 'getup') return false;
+      const m = n.mode; if (m === 'tram' || m === 'tunnel' || m === 'lift' || m === 'board' || (m === 'unload' && offSeat(n)) || m === 'fall' || m === 'getup') return false;
       q = q || {}; t = num(t); const ix = num(q.x), iz = num(q.z), iy = clamp(num(q.y), 0, 2.4), dv = hypot(ix, iz), f = clamp(Number.isFinite(q.force) ? q.force : dv / 8, 0, 1), was = hypot(num(n.vx), num(n.vz));
       n.falls = (n.falls | 0) + 1; n.vx = num(n.vx) + ix; n.vz = num(n.vz) + iz; n.vy = clamp(num(n.vy), -12, 1.5) + iy; n.mode = 'fall'; n.air = iy > 0.2;
       const v = hypot(n.vx, n.vz), dx = v > 0.3 ? n.vx / v : sin(num(n.yaw)), dz = v > 0.3 ? n.vz / v : -cos(num(n.yaw)), kid = small(n), side = (sin(n.yaw) * dz + cos(n.yaw) * dx) * (rnd(n, 1) < 0.85 ? 1 : -1) >= 0 ? 1 : -1; // over the shoulder that leads
@@ -64,31 +64,34 @@
       n.fall = { t: 0, dur: roll + lie + up + min(1.6, v / 5), side, spin: 0, ax: dz, ay: 0, az: -dx, slide: 0, stage: 'tumble', k: 0, down: 0, shake: 0, dust: 0, v0: v, force: f, who: q.who === undefined ? null : q.who, back: m, style, turns, rock: turns === 0.5 ? (style === 'flop' ? 0.9 : 0.55) * (kid ? 1.15 : 1) * (firm ? 1 : 0.6) : 0, roll, lie, up, at: 0, yaw0: num(n.yaw), yaw1: num(n.yaw), twist: whirl, was };
       return true;
     }
+    // on really steep ground the snow lets go again: they slide on, slowed, until it eases
+    function hold(n, g, f) { const s = hypot(g.x, g.z), k = 1 - smooth(0.78, 1.0, s); if (k < 0.5 && f.t < 9) f.held = f.t + 0.5; return n.air ? 1 : f.t > 9 ? 1 : max(k, 0.24 * clamp(hypot(n.vx, n.vz) / 5, 0, 1.6)); }
     const across = (n) => { const g = slope(n.x, n.z); if (hypot(g.x, g.z) < 0.04) return n.yaw; const a = atan2(-g.z, -g.x), b = a + PI; return n.yaw + (abs(wrap(a - n.yaw)) < abs(wrap(b - n.yaw)) ? wrap(a - n.yaw) : wrap(b - n.yaw)); };
     const next = (n, stage) => { const f = n.fall; f.stage = stage; f.at = f.t; f.k = 0; };
 
     function step(n, dt, t) {
       if (n.mode !== 'fall' && n.mode !== 'getup') return; tick(t);
       if (!n.fall) { const b = n.mode; n.mode = 'ski'; knock(n, null, t); if (b === 'getup') { n.vx = n.vz = 0; Object.assign(n.fall, { style: 'sit', turns: 0, rock: 0, twist: 0 }); } }
-      dt = clamp(num(dt), 0, 1); const c = max(1, ceil(dt * 60 - 1e-6)); for (let i = 0; i < c && n.fall; i++) sub(n, dt / c);
+      refY = n.y; dt = clamp(num(dt), 0, 1); const c = max(1, ceil(dt * 60 - 1e-6)); for (let i = 0; i < c && n.fall; i++) sub(n, dt / c);
       const f = n.fall; if (f) { apart(n, dt); legs(n, f, dt); } else legs(n, null, dt);
     }
     function sub(n, h) {
+      refY = n.y;
       const f = n.fall; f.t += h; let v = hypot(n.vx, n.vz); const moving = f.stage === 'tumble' || f.stage === 'slide';
       if (moving) {
         const g = slope(n.x, n.z), dd = 1 + g.x * g.x + g.z * g.z;
-        if (!n.air) { n.vx -= ((G * g.x) / dd) * h; n.vz -= ((G * g.z) / dd) * h; v = hypot(n.vx, n.vz); const mu = (f.style !== 'roll' ? 2.4 : f.stage === 'tumble' ? 3.6 : 4.6) + 24 * smooth(1.2, C.stop, f.t), k = max(0, 1 - (mu * h + 0.02 * v * v * h) / max(v, 1e-3)); n.vx *= k; n.vz *= k; } // snow piles up under them
+        if (!n.air) { n.vx -= ((G * g.x) / dd) * h; n.vz -= ((G * g.z) / dd) * h; v = hypot(n.vx, n.vz); const mu = (f.style !== 'roll' ? 2.4 : f.stage === 'tumble' ? 3.6 : 4.6) + 24 * smooth(1.2, C.stop, f.t) * (HIGH ? hold(n, g, f) : 1), k = max(0, 1 - (mu * h + 0.02 * v * v * h) / max(v, 1e-3)); n.vx *= k; n.vz *= k; } // snow piles up under them
         const x = n.x + n.vx * h, z = n.z + n.vz * h; n.x = clamp(x, 8, W - 9); n.z = clamp(z, 8, D - 9); if (n.x !== x) n.vx = 0; if (n.z !== z) n.vz = 0;
         if (solid(n.x, n.z, 0.42)) { n.x = out.x; n.z = out.z; const vn = n.vx * out.nx + n.vz * out.nz; if (vn < 0) { n.vx = (n.vx - vn * out.nx) * 0.7; n.vz = (n.vz - vn * out.nz) * 0.7; } }
         const y = hAt(n.x, n.z), vs = g.x * n.vx + g.z * n.vz; if (n.air) n.vy -= G * h; else n.vy = vs;
-        n.y += n.vy * h; if (!n.air && y - n.y < -0.25) n.air = true; if (n.y <= y || !n.air) { n.y = y; if (n.air) { n.vx *= 0.92; n.vz *= 0.92; } n.vy = vs; n.air = false; }
+        n.y += n.vy * h; if (!n.air && y - n.y < -0.25) n.air = true; if (n.y <= y || !n.air) { n.y = y; if (n.air) { const c = HIGH && n.vy < -7 ? 0.7 : 0.92; n.vx *= c; n.vz *= c; if (HIGH && n.vy < -7) f.dust0 = f.t; } n.vy = vs; n.air = false; }
         v = hypot(n.vx, n.vz); n.yaw += f.twist * exp(-1.6 * f.t) * h; f.yaw0 = f.yaw1 = n.yaw;
       } else { n.vx = n.vz = n.vy = v = 0; n.air = false; n.y = hAt(n.x, n.z); }
       n.v = v; f.slide = n.air || !moving ? 0 : clamp(v / 6, 0, 1);
       const q = clamp(f.t / (f.roll + 0.35), 0, 1); if (f.rock) { f.spin = f.rock * sin(TAU * q) ** 2 * (1 - 0.5 * q); f.ax = cos(n.yaw); f.az = sin(n.yaw); } else f.spin = f.turns * TAU * (1 - (1 - q) * (1 - q)); // rocking: head back and skis up, twice
       f.down = max(f.down, smooth(0, f.turns ? 0.3 : 0.45, f.t));
       if (f.stage === 'tumble') { f.k = clamp(f.t / f.roll, 0, 1); if (f.k >= 1 && !n.air) next(n, 'slide'); }
-      else if (f.stage === 'slide') { f.k = clamp((f.t - f.at) / max(0.2, C.stop - f.at), 0, 1); if ((v < 0.35 && q >= 1) || f.t > C.stop + 0.1) { next(n, 'lie'); f.dur = f.t + f.lie + f.up; } }
+      else if (f.stage === 'slide') { f.k = clamp((f.t - f.at) / max(0.2, C.stop - f.at), 0, 1); if (HIGH && (n.air || (f.t < 9 && hold(n, slope(n.x, n.z), f) < 0.5))) { /* still going: nobody lies down in the air or on a cliff */ } else if ((v < 0.35 && q >= 1) || f.t > (HIGH ? max(C.stop, f.held || 0) : C.stop) + 0.1) { next(n, 'lie'); f.dur = f.t + f.lie + f.up; } }
       else if (f.stage === 'lie') { f.k = clamp((f.t - f.at) / f.lie, 0, 1); f.shake = sin(PI * smooth(0.25, 1, f.k)); if (f.k >= 1) { next(n, 'up'); n.mode = 'getup'; f.shake = 0; f.yaw0 = n.yaw; f.yaw1 = across(n); } }
       else { f.k = clamp((f.t - f.at) / f.up, 0, 1); f.down = 1 - smooth(0.05, 0.68, f.k); n.yaw = mix(f.yaw0, f.yaw1, smooth(0, 0.6, f.k)); f.dust = smooth(0.62, 0.72, f.k) * (1 - smooth(0.9, 1, f.k));
         if (f.k >= 1) { n.yaw = wrap(n.yaw); n.mode = f.back === 'ski' ? 'ski' : 'stand'; n.fall = null; n.v = 0; n.calm = now + C.calm; if (n.ai) { n.ai.mode = ''; n.ai.v = 0; } } }
@@ -130,7 +133,7 @@
     const wobble = (n, side, force, t) => { n.bump = { t, side, force }; if (n.sk && !FIXED[n.mode]) n.sk.lean = clamp(num(n.sk.lean) + side * 0.12, -0.6, 0.6); };
 
     function player(n, skier, t) {
-      t = num(t); tick(t); who = skier; if (t < lastWhoa) lastWhoa = -99; if (!skier || !skier.active || skier.mode === 'lift' || n.mode === 'lift') return false;
+      t = num(t); tick(t); who = skier; if (t < lastWhoa) lastWhoa = -99; if (!skier || !skier.active || skier.mode === 'lift' || n.mode === 'lift' || skier.mode === 'tram' || skier.mode === 'tunnel' || (n.lc && n.lc.st === 'ride')) return false;
       const A = skier.at, e = A || skier.eye, dt = A ? A.dt : 1 / 60; let h = now - before; if (!(h > 0 && h <= dt * 1.01)) h = dt; if (!(h > 0)) return false;
       const pvx = num(A ? A.vx : skier.pose.speed * sin(skier.pose.heading)), pvz = num(A ? A.vz : -skier.pose.speed * cos(skier.pose.heading)), nvx = num(n.vx), nvz = num(n.vz);
       // both at the start and at the end of this slice of time
@@ -152,13 +155,13 @@
         shove(n, skier, nx, nz, R, x1, z1, 0, t); return false; }
       const mine = -(pvx * nx + pvz * nz), own = nvx * nx + nvz * nz, hard = power >= C.touch && un > 0 && (!walk || own > C.foot);
       if (!hard || safe) { shove(n, skier, nx, nz, R, x1, z1, un, t, mine >= own ? 'hey' : 'sorry'); return false; }
-      const f = clamp(power / 13, 0.15, 1), held = calm || n.mode === 'board' || (n.mode === 'unload' && offSeat(n)); blow(nx, nz, pvx, pvz, C.mass, nvx, nvz, held ? 400 : massOf(n), 9, capOf(n));
+      const f = clamp(power / 13, 0.15, 1), held = calm || n.mode === 'board' || n.mode === 'tram' || n.mode === 'tunnel' || (n.mode === 'unload' && offSeat(n)); blow(nx, nz, pvx, pvz, C.mass, nvx, nvz, held ? 400 : massOf(n), 9, capOf(n));
       const sx = -nz, sz = nx, sg = (pvx * sx + pvz * sz) - (nvx * sx + nvz * sz) >= 0 ? 1 : -1, part = min(0.9, power * 0.12); // they come off on different sides
       if (!skier.knock || !skier.knock({ x: J.ax + sx * sg * part, y: J.up * 0.5, z: J.az + sz * sg * part, force: f, who: n })) { shove(n, skier, nx, nz, R, x1, z1, un, t, 'hey'); return false; }
       if (held) { shout(n, 'hey', f, t); wobble(n, sg, f, t); return true; }
       knock(n, { x: J.bx - sx * sg * part * (small(n) ? 0.5 : 0.8), y: J.up, z: J.bz - sz * sg * part * (small(n) ? 0.5 : 0.8), force: small(n) ? min(f, 0.6) : f, who: 'player' }, t); shout(n, 'oof', f, t); return true;
     }
-    function shove(n, skier, nx, nz, R, dx, dz, un, t, word) { // shoulder to shoulder: parted, slowed, still standing
+    function shove(n, skier, nx, nz, R, dx, dz, un, t, word) { refY = n.y; // shoulder to shoulder: parted, slowed, still standing
       const d = hypot(dx, dz); if (d >= R) { if (un > 0.5 && word && d < R + 0.4) speak(n, word, un, t, nx, nz); return; } if (d > 1e-3) { nx = dx / d; nz = dz / d; }
       const o = min(R - d, 0.25), fixed = FIXED[n.mode] === 1, mp = C.mass, mn = massOf(n), a = fixed ? 0.5 : skier.mode === 'fall' ? 0 : mn / (mn + mp), b = fixed ? 0 : 1 - a; // a queue gives way a little
       if (skier.nudge && a) { const c = max(0, un) * (fixed ? 0.8 : a); skier.nudge(nx * o * a, nz * o * a, nx * c, nz * c); }
@@ -176,7 +179,7 @@
         const ax = J.ax, az = J.az, bx = J.bx, bz = J.bz, up = J.up * 0.6; knock(a, { x: ax, y: 0, z: az, force: f, who: b }, t); shout(a, 'oof', f, t); if (!down(b)) { knock(b, { x: bx, y: up, z: bz, force: f, who: a }, t); shout(b, 'oof', f * 0.8, t); } return true; }
       // otherwise they slide off each other
       const o = min(R - d, 0.2), fa = FIXED[a.mode] || down(a) ? 0 : 1, fb = FIXED[b.mode] || down(b) ? 0 : 1; if (!fa && !fb) return false; const ka = fa ? (fb ? mb / (ma + mb) : 1) : 0, kb = fb ? 1 - ka : 0, c = max(0, un) * 0.9;
-      for (const [n, k, g] of [[a, ka, 1], [b, kb, -1]]) if (k && !solid(n.x + nx * o * k * g, n.z + nz * o * k * g, 0.3)) { n.x += nx * o * k * g; n.z += nz * o * k * g; if (!n.air) n.y = hAt(n.x, n.z); if (n.mode === 'ski') { n.vx = num(n.vx) + nx * c * k * g; n.vz = num(n.vz) + nz * c * k * g; slowed(n); } }
+      for (const [n, k, g] of [[a, ka, 1], [b, kb, -1]]) if (k && !solid(n.x + nx * o * k * g, n.z + nz * o * k * g, 0.3)) { refY = n.y; n.x += nx * o * k * g; n.z += nz * o * k * g; if (!n.air) n.y = hAt(n.x, n.z); if (n.mode === 'ski') { n.vx = num(n.vx) + nx * c * k * g; n.vz = num(n.vz) + nz * c * k * g; slowed(n); } }
       if (un > 1) speak(a, 'sorry', un, t, nx, nz); return false;
     }
     return { step, knock, pair, player, tuning: C };

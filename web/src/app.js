@@ -9,20 +9,26 @@
   const smooth = (t) => t * t * t * (t * (t * 6 - 15) + 10);
   const tags = location.hash.slice(1).split(','), still = tags.includes('still'); // '#attitash,still': one frame at a time, for tests
   const calm = matchMedia('(prefers-reduced-motion: reduce)');
-  const LEVEL = { novice: '#16834a', intermediate: '#1c5dc0', advanced: '#0c1114', sled: '#c25414' };
+  const LEVEL = { novice: '#16834a', intermediate: '#1c5dc0', advanced: '#0c1114', expert: '#0c1114', sled: '#c25414' }, LEVELS = [['Easier', 'novice'], ['More difficult', 'intermediate'], ['Most difficult', 'advanced'], ['Experts only', 'expert']];
 
   const canvas = $('view');
   const opts = { time: 'day', trailLines: false, snow: false, quality: 'high' };
   let W, D, site, set, tall = false; // map size, sites.js entry, interface settings, and whether this is a big mountain
   // interface settings: map windows (m), flying speed (m/s), and how far signs carry (m)
   const SMALL = { span: [1000, 560], speed: 25, fastest: 120, line: 1, mapScale: 1, reach: { trail: 1000, lift: 850, building: 480 }, weight: { trail: 1, lift: 1.35, building: 1.15, head: 0.8 } };
-  const BIG = { span: [1400, 640], speed: 45, fastest: 240, line: 1.45, mapScale: 0.6, reach: { trail: 1300, lift: 3200, building: 420, lodge: 2200, summit: 6500, far: 6e4 }, weight: { trail: 1, lift: 0.5, building: 1.6, lodge: 0.45, summit: 0.1, far: 1, head: 0.8 } };
+  const BIG = { span: [1400, 640], speed: 45, fastest: 240, line: 1.45, mapScale: 0.6, reach: { trail: 1300, lift: 3200, building: 420, lodge: 2200, summit: 6500, place: 2600, far: 6e4 }, weight: { trail: 1, lift: 0.5, building: 1.6, lodge: 0.45, summit: 0.1, place: 0.4, far: 1, head: 0.8 } };
   const LOCAL = {
     nashoba: { valley: 71.5, hill: [700, 1050], mapHome: [500, 900], skyline: { x: 700, z: 1010, dx: 0.86, dz: -0.51, half: 560, from: -350, to: 420, lo: 66, span: 66 } },
     // Real summits, placed from latitude and longitude (UTM 19N) and moved to the top of the terrain model there, all within 500 m
     attitash: { split: 1580, peaks: [{ name: 'Attitash' }, { name: 'Bear Peak', west: true }], far: [['Mt. Washington', 6288, -3025, -20633], ['Mt. Adams', 5793, -2003, -26161], ['Mt. Jefferson', 5712, -4056, -24332], ['Carter Dome', 4832, 6885, -19985], ['Mt. Carrigain', 4700, -15213, -1230], ['Mt. Willey', 4285, -12747, -11239],
       ['Kearsarge North', 3268, 13121, -1859], ['North Moat Mountain', 3196, 3375, 4898], ['Mt. Chocorua', 3490, -1602, 14652], ['Mt. Passaconaway', 4043, -10250, 14277], ['Mt. Tripyramid', 4180, -15164, 12088]] },
+    // Peaks named in work/sb/research/trails.md; each stands on the summit of the terrain model whose height fits its published one
+    snowbird: { snap: 60, skyline: { x: 1900, z: 1700, dx: 0, dz: -1, half: 1950, from: -900, to: 1150, lo: 2820, span: 780 }, peaks: [{ name: 'Hidden Peak', x: 2779, z: 2774 }, { name: 'Mt. Baldy', x: 3375, z: 2015 }, { name: 'American Fork Twin Peaks', x: 1791, z: 3767 }],
+      far: [['Mt. Superior', 11040, 946, -705], ['Monte Cristo', 11132, 590, -607], ['Dromedary Peak', 11107, -2354, -835], ['Broads Fork Twin Peaks', 11330, -3613, -935], ['Sugarloaf', 11051, 4502, 2252], ["Devil's Castle", 10920, 5512, 2314], ['Mt. Timpanogos', 11750, 2542, 21590],
+        ['Box Elder Peak', 11101, -1600, 10550], ['Red Baldy', 11171, 909, 5051], ['White Baldy', 11321, -309, 5849], ['Pfeifferhorn', 11326, -2377, 5746], ['Lone Peak', 11253, -6534, 6499]] },
   };
+  const expected = () => ({ ...NV.data, ...NV.expect }), nameOf = (id) => (NV.expect && NV.expect[id] || NV.data[id].world).name; // the mountains in this page, also those still coming in
+  let tram = null; // the Aerial Tram, where there is one
   let world, engine, renderer, skier = null, body = null, audio = null, crowd = null, cam, labelsOn = true, speed = SMALL.speed, clock = 0, running = false, failed = false;
   let auto = null; // scripted camera move: { kind: 'goto' | 'tour' | 'ski', update(dt) -> finished }
 
@@ -34,14 +40,14 @@
     return new Promise((ok) => {
       $('bar').hidden = true; $('loadText').textContent = 'Where do you want to ski?';
       for (const id of ids) {
-        const b = document.createElement('button'); b.className = 'pick'; b.textContent = NV.data[id].world.name; $('retry').before(b);
+        const b = document.createElement('button'); b.className = 'pick'; b.textContent = nameOf(id); $('retry').before(b);
         b.onclick = () => { document.querySelectorAll('.pick').forEach((o) => o.remove()); $('bar').hidden = false; ok(id); };
       }
       document.querySelector('.pick').focus();
     });
   }
   async function choose() { // the hash skips the menu
-    const ids = Object.keys(NV.data || {}), asked = ids.find((id) => tags.includes(id)); if (asked) return asked;
+    const ids = Object.keys(expected()), asked = ids.find((id) => tags.includes(id)); if (asked) return asked;
     if (ids.length < 2) return ids[0];
     let id; const behind = [...document.body.children].filter((e) => /^(BUTTON|CANVAS|DIV|SECTION)$/.test(e.tagName) && e.id !== 'load'); behind.forEach((e) => { e.inert = true; }); // Tab stays in the menu
     if (NV.showMenu) { menuUp = true; const p = NV.showMenu({ mountains: ids, data: NV.data, sites: NV.sites || {}, last: keep('skigame.last') }); $('load').hidden = true; id = await p; if (!NV.menu || !NV.menu.progress) { $('load').hidden = false; } } else id = await plainMenu(ids);
@@ -54,7 +60,7 @@
     location.hash = ''; location.reload();
   }
   addEventListener('hashchange', () => { // Back and Forward, also while loading, or a hash typed by hand
-    const now = location.hash.slice(1).split(','); if (!leaving && (chosen ? !now.includes(chosen) : Object.keys(NV.data || {}).some((id) => now.includes(id)))) { leaving = true; location.reload(); }
+    const now = location.hash.slice(1).split(','); if (!leaving && (chosen ? !now.includes(chosen) : Object.keys(expected()).some((id) => now.includes(id)))) { leaving = true; location.reload(); }
   });
   function progress(part, text) {
     $('bar').firstElementChild.style.transform = `scaleX(${part})`;
@@ -70,7 +76,7 @@
     $('load').hidden = false; $('load').classList.add('failed');
     $('loadTitle').textContent = title; $('loadText').textContent = text;
     $('detail').hidden = !err; if (err) $('detail').textContent = 'Details: ' + (err.message || err);
-    $('retry').hidden = false; $('retry').focus(); $('other').hidden = !location.hash || Object.keys(NV.data || {}).length < 2;
+    $('retry').hidden = false; $('retry').focus(); $('other').hidden = !location.hash || Object.keys(expected()).length < 2;
   }
   $('retry').onclick = () => location.reload();
   $('other').onclick = () => toMountains();
@@ -102,13 +108,13 @@
     if (typeof DecompressionStream === 'undefined') return fail('This browser is too old', 'The terrain can’t be unpacked here. Use Chrome 80, Safari 16.4, Firefox 113 or anything newer.');
     try {
       const id = chosen = chosen || await choose(); keep('skigame.last', id);
-      const name = NV.data[id].world.name; document.title = $('title').textContent = $('loadTitle').textContent = name;
-      progress(0.05, 'Unpacking the terrain'); await paint();
-      ({ world, engine } = await NV.boot(id)); cam = engine.camera; settle(id);
+      const name = nameOf(id); document.title = $('title').textContent = $('loadTitle').textContent = name;
+      const waited = NV.data[id] ? 0 : 0.3; if (!waited) progress(0.05, 'Unpacking the terrain'); await paint();
+      ({ world, engine } = await NV.boot(id, (stage, q) => (stage === 'arrive' ? progress(0.02 + 0.28 * q, `Still downloading the map, ${Math.floor(q * 100)}% so far`) : progress(Math.max(0.05, waited) + (0.4 - Math.max(0.05, waited)) * q, 'Unpacking the terrain')))); cam = engine.camera; settle(id);
       progress(0.4, 'Building lifts and lodges'); await paint();
-      const models = NV.buildModels(world, engine);
+      const models = NV.buildModels(world, engine); tram = models.tram || null;
       progress(0.55, 'Planting the trees'); await paint();
-      renderer = NV.createRenderer(canvas, world, engine, models);
+      renderer = await (NV.createRendererAsync || NV.createRenderer)(canvas, world, engine, models, (q) => progress(0.55 + 0.25 * clamp(+q || 0, 0, 1)));
       if (NV.createSkier && NV.createBody) { skier = NV.createSkier(world, engine, models); body = NV.createBody(); }
       if (NV.createAudio) audio = NV.createAudio(world, engine, models);
       $('ski').hidden = !skier;
@@ -123,14 +129,15 @@
       progress(1); $('load').hidden = true; closeMenu();
       canvas.focus({ preventScroll: true });
       if (!still) { running = true; last = performance.now(); requestAnimationFrame(frame); }
-    } catch (e) { fail('The mountain didn’t load', 'Something went wrong while building the scene. Reload to try again.', e); }
+    } catch (e) { if (e.missing) fail('The map didn’t arrive', 'The page ended before this mountain was in. Check your connection and reload, or pick another mountain.'); else fail('The mountain didn’t load', 'Something went wrong while building the scene. Reload to try again.', e); }
   }
 
-  const chairs = () => world.lifts.filter((l) => l.type === 'chair_lift');
+  const chairs = () => world.lifts.filter((l) => l.type === 'chair_lift'), rides = () => world.lifts.filter((l) => l.type === 'tram').concat(chairs()); // a tram counts as a way up like any chair
+  const tunnelIn = (pts) => [pts[0], pts[1]]; // a tunnel is drawn from its entrance on the front side, whichever end is higher
   const ends = (pts) => { const a = pts[0], b = pts[pts.length - 1]; return engine.heightAt(...a) <= engine.heightAt(...b) ? [a, b] : [b, a]; }; // [bottom, top]
   function settle(id) { // everything the interface needs to know about the chosen mountain
     W = engine.W; D = engine.D; site = { ...(world.site || {}) };
-    const lines = chairs().map((l) => ends(l.pts)), lows = lines.map((l) => engine.heightAt(...l[0])), tops = lines.map((l) => engine.heightAt(...l[1]));
+    const lines = rides().map((l) => ends(l.pts)), lows = lines.map((l) => engine.heightAt(...l[0])), tops = lines.map((l) => engine.heightAt(...l[1]));
     const lo = Math.min(...lows), hi = Math.max(...tops);
     tall = hi - lo > 200; set = { ...(tall ? BIG : SMALL), ...LOCAL[id], lo, hi, stations: lines.map((l) => l[0]) };
     speed = set.speed; SPAN = set.span[0];
@@ -138,8 +145,13 @@
     set.area = [0, 1].map((i) => { const v = world.trails.flatMap((t) => t.pts.map((p) => p[i])); return [Math.min(...v) - 300, Math.max(...v) + 300]; });
     if (tall) { // peaks: the top of the highest chairlift on each side
       set.split = set.split || W / 2; set.peaks = (set.peaks || [{ name: world.name }]).map((p) => {
+        if (p.x !== undefined) return p;
         const mine = lines.filter((l) => (l[0][0] + l[1][0]) / 2 < set.split === !!p.west), l = (mine.length ? mine : lines).reduce((a, b) => (engine.heightAt(...b[1]) > engine.heightAt(...a[1]) ? b : a)); return { ...p, x: l[1][0], z: l[1][1] };
       });
+    }
+    if (set.snap) { // the highest ground near a surveyed position is where its label stands
+      const top = (x, z, r) => { let b = [x, z, -1e9]; for (let j = -r; j <= r; j += 15) for (let i = -r; i <= r; i += 15) if (i * i + j * j <= r * r) { const y = landAt(x + i, z + j); if (y > b[2]) b = [x + i, z + j, y]; } return b; };
+      set.peaks = (set.peaks || []).map((p) => { const b = top(p.x, p.z, set.snap); return { ...p, x: b[0], z: b[1] }; }); set.far = (set.far || []).map(([n, ft, x, z]) => { const b = top(x, z, set.snap); return [n, ft, b[0], b[1]]; });
     }
     if (!site.overview) { // no entry in sites.js: look at the lifts from their low side
       const pts = lines.flat(), mean = (list, i) => list.reduce((s, p) => s + p[i], 0) / list.length, low = lines.map((l) => l[0]), top = lines.map((l) => l[1]);
@@ -208,6 +220,10 @@
     return lookAt(x, y, z, mx, g, mz);
   }
   const canopy = (x, z) => engine.heightAt(x, z) + (engine.cls[Math.round(clamp(z, 0, D - 1)) * W + Math.round(clamp(x, 0, W - 1))] === 1 ? 20 : 1);
+  function viewOfTunnel(pts) { // the entrance, seen from the slope in front of it
+    const [a, b] = tunnelIn(pts), l = Math.hypot(b[0] - a[0], b[1] - a[1]) || 1, x = clamp(a[0] - ((b[0] - a[0]) / l) * 70, 10, W - 10), z = clamp(a[1] - ((b[1] - a[1]) / l) * 70, 10, D - 10), g = engine.heightAt(...a);
+    return lookAt(x, Math.max(canopy(x, z) + 4, g + 22), z, a[0], g + 3, a[1]);
+  }
   function viewOfBuilding(pts) {
     let x = 0, z = 0; for (const p of pts) { x += p[0] / pts.length; z += p[1] / pts.length; }
     const cx = x + 62, cz = z - 46, g = engine.heightAt(x, z);
@@ -398,22 +414,31 @@
     const g = add('div', parent), h = add('h2', g); g.className = 'group';
     const m = add('span', h); m.className = 'mark ' + level; h.append(title);
     const ul = add('ul', g);
-    for (const it of items) placeRow(ul, it.name, () => view(it.pts), () => (it.type ? liftSpot(it.pts) : it.glade ? gladeSpot(it.pts) : it.level ? (skier && skier.trailhead && world.id !== 'nashoba' && skier.trailhead(it.name) ? { ...skier.trailhead(it.name), skis: true } : trailSpot(it.pts)) : buildingSpot(it.pts)));
+    for (const it of items) placeRow(ul, it.name, () => (it.type === 'tunnel' ? viewOfTunnel(it.pts) : view(it.pts)), () => (it.type ? liftSpot(it.pts, it.type) : it.glade ? gladeSpot(it.pts) : it.level ? (skier && skier.trailhead && world.id !== 'nashoba' && skier.trailhead(it.name) ? { ...skier.trailhead(it.name), skis: true } : trailSpot(it.pts)) : buildingSpot(it.pts)));
   }
   const lengthOf = (pts) => pts.reduce((s, p, i) => (i ? s + Math.hypot(p[0] - pts[i - 1][0], p[1] - pts[i - 1][1]) : 0), 0);
   const middleX = (pts) => pts.reduce((s, p) => s + p[0], 0) / pts.length;
   const areaOf = (pts) => Math.abs(pts.reduce((s, p, i) => { const q = pts[(i + 1) % pts.length]; return s + p[0] * q[1] - q[0] * p[1]; }, 0)) / 2;
-  const notable = (b) => !!b.name && (!tall || (!b.name.startsWith('#') && (areaOf(b.pts) > 1100 || b.pts.some((p) => set.stations.some((q) => Math.hypot(p[0] - q[0], p[1] - q[1]) < 160)))));
+  const notable = (b) => !!b.name && (world.id === 'snowbird' ? areaOf(b.pts) > 350 && !/Access$/.test(b.name) && !world.lifts.some((l) => b.name.startsWith(l.name)) && zoneOf(b) : !tall || (!b.name.startsWith('#') && (areaOf(b.pts) > 1100 || b.pts.some((p) => set.stations.some((q) => Math.hypot(p[0] - q[0], p[1] - q[1]) < 160)))));
   let resetSearch = () => {};
   function buildPlaces() {
     const first = add('div', $('places')); first.className = 'group'; first.style.paddingTop = '8px';
     if (tall) return buildBigPlaces(first);
     const trails = (lv) => world.trails.filter((t, i, a) => t.name && t.level === lv && a.findIndex((o) => o.name === t.name) === i), box = $('places');
     wholeRow = placeRow(add('ul', first), 'Whole hill', overview, () => undefined);
-    for (const [title, level] of [['Easier', 'novice'], ['More difficult', 'intermediate'], ['Most difficult', 'advanced'], ['Tubing', 'sled']]) placeGroup(box, title, level, trails(level), viewOf);
+    for (const [title, level] of [...LEVELS, ['Tubing', 'sled']]) placeGroup(box, title, level, trails(level), viewOf);
     placeGroup(box, 'Chairlifts', '', chairs(), viewOf);
     placeGroup(box, 'Carpets and rope tows', '', world.lifts.filter((l) => l.type !== 'chair_lift'), viewOf);
     placeGroup(box, 'Buildings', '', world.buildings.filter(notable), viewOfBuilding);
+  }
+  // zones: trails may say which part of the mountain they belong to; lifts, bowls and buildings without one go with the trails they stand among
+  const zones = () => { const seen = new Set(world.trails.map((t) => t.zone).filter(Boolean)); return seen.size ? [...new Set([...(site.zones || ['Gad Valley', 'Peruvian Gulch', 'Mineral Basin', 'Village']).filter((z) => seen.has(z)), ...seen])].map((name) => ({ name })) : null; };
+  const zoneCache = new Map();
+  function zoneOf(o) {
+    if (o.zone) return o.zone; if (zoneCache.has(o)) return zoneCache.get(o);
+    const votes = {}, P = o.pts, at = P.length > 12 ? P.filter((_, i) => i % Math.ceil(P.length / 12) === 0) : P;
+    for (const p of at) { let best = '', near = Infinity; for (const t of world.trails) if (t.zone) for (const q of t.pts) { const d = (q[0] - p[0]) ** 2 + (q[1] - p[1]) ** 2; if (d < near) { near = d; best = t.zone; } } votes[best] = (votes[best] || 0) + 1; }
+    const z = Object.keys(votes).sort((a, b) => votes[b] - votes[a])[0] || ''; zoneCache.set(o, z); return z;
   }
   function buildBigPlaces(first) { // two peaks and many names: a search field, then one folding section per peak
     const box = $('places'), search = document.createElement('div'), field = document.createElement('input'), none = document.createElement('p');
@@ -426,15 +451,15 @@
       const m = new Map(); for (const t of list) if (t.name) { const l = lengthOf(t.pts), o = m.get(t.name); if (!o || l > o.l) m.set(t.name, { t, l }); }
       return [...m.values()].map((o) => o.t).sort(byName);
     };
-    const trails = merge(world.trails), glades = merge(world.glades || []).map((g) => ({ ...g, glade: true })), houses = world.buildings.filter(notable), lifts = chairs().concat(world.lifts.filter((l) => l.type !== 'chair_lift'));
-    set.peaks.forEach((peak) => {
-      const mine = (list) => list.filter((o) => west(o) === !!peak.west), sec = add('section', box), h = add('h2', sec), b = add('button', h, peak.name), body = add('div', sec);
+    const trails = merge(world.trails), glades = merge(world.glades || []).map((g) => ({ ...g, glade: true })), bowls = merge(world.bowls || []).filter((g) => !trails.some((t) => t.name === g.name)).map((g) => ({ ...g, glade: true })), houses = world.buildings.filter(notable), lifts = rides().concat(world.lifts.filter((l) => l.type !== 'chair_lift' && l.type !== 'tram')), parts = zones();
+    (parts || set.peaks).forEach((peak) => {
+      const mine = (list) => list.filter((o) => (parts ? zoneOf(o) === peak.name : west(o) === !!peak.west)), sec = add('section', box), h = add('h2', sec), b = add('button', h, peak.name), body = add('div', sec);
       sec.className = 'peak'; body.id = 'peak-' + folds.length; b.setAttribute('aria-controls', body.id);
-      const fold = (open) => { body.hidden = !open; b.setAttribute('aria-expanded', open); }; folds.push({ sec, body, fold, open: true }); fold(true);
+      const fold = (open) => { body.hidden = !open; b.setAttribute('aria-expanded', open); }; folds.push({ sec, body, fold, open: !parts || peak === parts[0] }); fold(!parts || peak === parts[0]); // with many zones only the first starts unfolded
       const me = folds[folds.length - 1]; b.onclick = () => { me.open = body.hidden; fold(me.open); };
       placeGroup(body, 'Lifts', '', mine(lifts), viewOf);
-      for (const [title, level] of [['Easier', 'novice'], ['More difficult', 'intermediate'], ['Most difficult', 'advanced']]) placeGroup(body, title, level, mine(trails).filter((t) => t.level === level), viewOf);
-      placeGroup(body, 'Glades', 'advanced', mine(glades), viewOfGlade); placeGroup(body, 'Buildings', '', mine(houses), viewOfBuilding);
+      for (const [title, level] of LEVELS) placeGroup(body, title, level, mine(trails).filter((t) => t.level === level), viewOf);
+      placeGroup(body, 'Glades', 'advanced', mine(glades), viewOfGlade); for (const [title, level] of LEVELS) placeGroup(body, bowls.every((o) => o.level === bowls[0].level) ? 'Bowls' : `Bowls, ${title.toLowerCase()}`, level, mine(bowls).filter((t) => t.level === level), viewOfGlade); placeGroup(body, 'Buildings', '', mine(houses), viewOfBuilding);
     });
     const plain = (t) => t.toLowerCase().replace(/[^a-z0-9 ]/g, ''), rows = [...box.querySelectorAll('.group li')].map((li) => ({ li, text: plain(li.textContent), group: li.closest('.group') }));
     const filter = () => {
@@ -458,7 +483,7 @@
     return lookAt(x, Math.max(y, engine.heightAt(x, z)) + 46, z, b.x - o.dirX * 60, y + 14, b.z - o.dirZ * 60);
   }
   const baseSpot = (b) => (b && b.x !== undefined && tall ? { x: b.x, z: b.z, yaw: b.yaw, skis: false } : undefined); // undefined: the skier's own default spot by the lodge
-  const baseText = (b) => (/^(the )?lodge$/i.test(b.name) ? 'the lodge' : 'the ' + b.name);
+  const baseText = (b) => (/^(the )?lodge$/i.test(b.name) ? 'the lodge' : /^the /i.test(b.name) ? b.name : b.proper || /\b(peak|basin|valley|gulch|village|creekside|entry \d+)$/i.test(b.name) ? b.name : 'the ' + b.name); // proper: a name that takes no article
   function hiDPI(c, w, h) {
     const r = Math.min(3, devicePixelRatio || 1), W = Math.round(w * r), H = Math.round(h * r);
     if (c.width !== W || c.height !== H) { c.width = W; c.height = H; }
@@ -481,10 +506,17 @@
   function buildMap() {
     const w = W >> 1, h = D >> 1, H = engine.heights, C = engine.cls, c = document.createElement('canvas'); c.width = w; c.height = h;
     const g = c.getContext('2d'), im = g.createImageData(w, h), px = im.data, shade = tall ? 0.45 : 0.8; // steep ground needs a softer shade
-    const col = [[232, 240, 241], [126, 163, 146], [139, 148, 152], [170, 178, 182], [164, 203, 222], [255, 255, 255], [104, 154, 184]];
+    const col = [[232, 240, 241], [126, 163, 146], [139, 148, 152], [170, 178, 182], [164, 203, 222], [255, 255, 255], [104, 154, 184], [158, 154, 150]];
+    const alpine = set.hi > 1500, DARK = [112, 146, 176], DARK5 = [158, 184, 204];
     for (let j = 0, p = 0; j < h; j++) for (let i = 0; i < w; i++, p += 4) {
       const x = clamp(i * 2, 2, W - 3), z = clamp(j * 2, 2, D - 3), k = z * W + x;
       const sx = (H[k + 2] - H[k - 2]) / 4, sz = (H[k + 2 * W] - H[k - 2 * W]) / 4;
+      if (alpine) { // high open country: real hill shading in cool snow tones, so that bowls and ridges read without any trees
+        const s = clamp((0.72 + (sx * 0.62 + sz * 0.62)) / Math.sqrt(1 + sx * sx + sz * sz) / 1.05, 0, 1), c = C[k], h5 = Math.floor(H[k] / 50) !== Math.floor(H[k + 2] / 50) || Math.floor(H[k] / 50) !== Math.floor(H[k + 2 * W] / 50) ? 0.93 : 1;
+        const a = c === 5 ? DARK5 : DARK, m = (c === 0 || c === 5 ? h5 : 1); let r = a[0] + (252 - a[0]) * s, g2 = a[1] + (254 - a[1]) * s, b = a[2] + (255 - a[2]) * s;
+        if (c !== 0 && c !== 5) { const f = 0.68 + 0.5 * s, o = col[c]; r = o[0] * f; g2 = o[1] * f; b = o[2] * f; }
+        px[p] = r * m; px[p + 1] = g2 * m; px[p + 2] = b * m; px[p + 3] = 255; continue;
+      }
       const l = clamp(1 + (sx + sz) * shade, 0.62, 1.1), q = col[C[k]] || col[0];
       px[p] = q[0] * l; px[p + 1] = q[1] * l; px[p + 2] = q[2] * l; px[p + 3] = 255;
     }
@@ -494,10 +526,10 @@
     const m = mapBase.getContext('2d'); m.imageSmoothingQuality = 'high'; m.scale(r, r); m.drawImage(c, 0, 0, W, D);
     m.lineJoin = m.lineCap = 'round';
     const path = (pts, close) => { m.beginPath(); pts.forEach((q, i) => (i ? m.lineTo(q[0], q[1]) : m.moveTo(q[0], q[1]))); if (close) m.closePath(); };
-    for (const t of world.trails) { path(t.pts); m.lineWidth = 11 * u; m.strokeStyle = '#fff'; m.stroke(); m.lineWidth = 6.5 * u; m.strokeStyle = LEVEL[t.level] || '#333'; m.stroke(); }
+    for (const t of world.trails) { path(t.pts); m.lineWidth = 11 * u; m.strokeStyle = '#fff'; m.stroke(); m.lineWidth = 6.5 * u; m.strokeStyle = LEVEL[t.level] || '#333'; m.stroke(); if (t.level === 'expert') { m.lineWidth = 1.9 * u; m.strokeStyle = '#fff'; m.stroke(); } } // double black: a double line
     for (const l of world.lifts) {
-      m.strokeStyle = m.fillStyle = '#a83226'; m.lineWidth = 4 * u; path(l.pts); m.stroke();
-      if (l.type === 'chair_lift') for (const q of [l.pts[0], l.pts[l.pts.length - 1]]) { m.beginPath(); m.arc(q[0], q[1], 9 * u, 0, TAU); m.fill(); }
+      m.strokeStyle = m.fillStyle = '#a83226'; m.lineWidth = 4 * u; path(l.pts); if (l.type === 'tunnel') m.setLineDash([9 * u, 8 * u]); m.stroke(); m.setLineDash([]);
+      if (/^(chair_lift|tram|tunnel)$/.test(l.type)) for (const q of [l.pts[0], l.pts[l.pts.length - 1]]) { m.beginPath(); m.arc(q[0], q[1], 9 * u, 0, TAU); m.fill(); }
     }
     m.fillStyle = '#15262c'; for (const b of world.buildings) { path(b.pts, true); m.fill(); }
   }
@@ -559,7 +591,7 @@
   }
 
   // ---------------------------------------------------------------- signs
-  const REACH_SKI = { head: 130, base: 230, building: 110, lodge: 160, far: 6e4 }; // on the snow, only what you could walk or ski to
+  const REACH_SKI = { head: 130, base: 230, building: 110, lodge: 160, place: 400, far: 6e4 }; // on the snow, only what you could walk or ski to
   let signs = [], uiRects = [], tick = 0;
   function buildSigns(list) {
     const seen = new Set(), heads = []; // a sign where each trail begins, shown while skiing
@@ -569,10 +601,12 @@
     for (const l of world.lifts) if (l.type === 'chair_lift') { // and one over each loading station, not halfway up the line
       const a = l.pts[0], b = l.pts[l.pts.length - 1], q = engine.heightAt(...a) <= engine.heightAt(...b) ? a : b; heads.push({ name: l.name, kind: 'base', x: q[0], y: engine.heightAt(...q) + 8.5, z: q[1] });
     }
+    for (const l of world.lifts) if (l.type === 'tram' || l.type === 'tunnel') for (const q of l.type === 'tram' ? ends(l.pts) : [l.pts[0], l.pts[l.pts.length - 1]]) heads.push({ name: l.name, kind: 'base', x: q[0], y: engine.heightAt(...q) + (l.type === 'tram' ? 15 : 7), z: q[1] }); // these are boarded at both ends
     if (tall) {
       const good = new Map(world.buildings.filter((b) => b.name).map((b) => [b.name, notable(b)])), bases = world.buildings.filter((b) => notable(b) && (b.kind === 'hotel' || /lodge/i.test(b.name))).map((b) => b.name);
       list = list.filter((l) => l.kind !== 'building' || good.get(l.name) !== false).map((l) => (l.kind === 'building' && bases.includes(l.name) ? { ...l, kind: 'lodge' } : l));
       for (const p of set.peaks) heads.push({ name: p.name, kind: 'summit', x: p.x, y: engine.heightAt(p.x, p.z) + 24, z: p.z });
+      for (const p of world.places || []) heads.push({ name: p.name, kind: 'place', x: p.x, y: engine.heightAt(p.x, p.z) + 14, z: p.z });
       for (const [name, ft, x, z] of engine.horizon && set.far || []) heads.push({ name: `${name} ${ft.toLocaleString('en-US')} ft`, kind: 'far', x, y: landAt(x, z) + 15, z });
     }
     for (const l of list.concat(heads)) {
@@ -635,8 +669,20 @@
   function free(x, z, woods) { // open snow with elbow room: no wall, trunk, road or pond
     const c = engine.cls[Math.round(z) * W + Math.round(x)]; if (c !== 0 && c !== 5 && !(c === 1 && woods)) return false;
     for (const [dx, dz] of [[0, 0], [2, 0], [-2, 0], [0, 2], [0, -2]]) for (const b of world.buildings) if (inside(b.pts, x + dx, z + dz)) return false;
-    const T = engine.trees; for (let i = 0; i < T.length; i += 5) if (Math.abs(T[i] - x) < 2 && Math.abs(T[i + 2] - z) < 2) return false;
-    return true;
+    return !trunkNear(x, z);
+  }
+  let trunks = null; // trees by 8 m square, so that looking for a free spot stays quick in a big forest
+  function trunkNear(x, z) {
+    const T = engine.trees, n = (W >> 3) + 1, m = (D >> 3) + 1;
+    if (!trunks) {
+      const start = new Uint32Array(n * m + 1), list = new Uint32Array(T.length / 5), sq = (i) => (T[i + 2] >> 3) * n + (T[i] >> 3);
+      for (let i = 0; i < T.length; i += 5) start[sq(i) + 1]++; for (let k = 0; k < n * m; k++) start[k + 1] += start[k];
+      const at = start.slice(); for (let i = 0; i < T.length; i += 5) list[at[sq(i)]++] = i; trunks = { start, list };
+    }
+    for (let j = Math.max(0, (z - 2) >> 3); j <= Math.min(m - 1, (z + 2) >> 3); j++) for (let i = Math.max(0, (x - 2) >> 3); i <= Math.min(n - 1, (x + 2) >> 3); i++) {
+      for (let k = trunks.start[j * n + i], e = trunks.start[j * n + i + 1]; k < e; k++) { const o = trunks.list[k]; if (Math.abs(T[o] - x) < 2 && Math.abs(T[o + 2] - z) < 2) return true; }
+    }
+    return false;
   }
   function clearSpot(x, z, woods) { // nearest free spot, searching outward
     for (let r = 0; r <= 90; r += r < 12 ? 2 : 5) for (let i = 0, n = r ? Math.max(8, Math.round(r * 1.5)) : 1; i < n; i++) {
@@ -652,8 +698,8 @@
     const [x, z] = clearSpot(...at(along)), t = at(along + 25);
     return { x, z, yaw: facing(x, z, t[0], t[1]), skis: true };
   }
-  function liftSpot(pts) { // on foot behind the loading end, facing up the line
-    const up = engine.heightAt(...pts[0]) <= engine.heightAt(...pts[pts.length - 1]) ? pts : pts.slice().reverse(), a = up[0], b = up[1], l = Math.hypot(b[0] - a[0], b[1] - a[1]) || 1;
+  function liftSpot(pts, type) { // on foot behind the loading end, facing up the line
+    const up = type === 'tunnel' || engine.heightAt(...pts[0]) <= engine.heightAt(...pts[pts.length - 1]) ? pts : pts.slice().reverse(), a = up[0], b = up[1], l = Math.hypot(b[0] - a[0], b[1] - a[1]) || 1;
     const [x, z] = clearSpot(a[0] - ((b[0] - a[0]) / l) * 7, a[1] - ((b[1] - a[1]) / l) * 7);
     return { x, z, yaw: facing(x, z, a[0], a[1]), skis: false };
   }
@@ -680,7 +726,8 @@
       if (!i) return false; const a = t.pts[i - 1], dx = p[0] - a[0], dz = p[1] - a[1], k = clamp(((cam.x - a[0]) * dx + (cam.z - a[1]) * dz) / (dx * dx + dz * dz || 1), 0, 1);
       return Math.hypot(a[0] + dx * k - cam.x, a[1] + dz * k - cam.z) < 60;
     }));
-    const wood = (world.glades || []).some((g) => inside(g.pts, cam.x, cam.z)); if (wood) return groundSpot(cam.x, cam.z, true);
+    const wood = (world.glades || []).concat(world.bowls || []).some((g) => inside(g.pts, cam.x, cam.z)); if (wood) return groundSpot(cam.x, cam.z, true);
+    if (world.bowls && engine.cls[Math.round(cam.z) * W + Math.round(cam.x)] === 0) return groundSpot(cam.x, cam.z); // open snow above the trees: ski it anywhere
     return near && (tall || free(clamp(cam.x, 8, W - 9), clamp(cam.z, 8, D - 9))) ? groundSpot(cam.x, cam.z) : null;
   }
 
@@ -800,7 +847,7 @@
   }
 
   // a run lasts from the first slide to the lift line
-  function track(e) { if (e.type === 'load' || e.type === 'skisOff') endRun(); }
+  function track(e) { if (e.type === 'load' || e.type === 'skisOff' || e.type === 'tunnelIn') endRun(); }
   function follow(dt, finished) {
     const st = skier.stats, v = Math.abs(st.speed || 0);
     if (skier.mode === 'ski' && v > 1.5 && !run) run = { time: 0, top: 0, down, trails: {} };
@@ -849,25 +896,28 @@
     const p = skier.pose || {}, st = skier.stats, m = skier.mode, info = skier.liftInfo;
     let q = skier.prompt; if (q && info && q.key === 'Shift') q = null; // the ride line already says so
     if (st.trail && p.skisOn) { trailHeld = st.trail; trailAge = 0; } else if ((trailAge += dt) > 1.2 || !p.skisOn) trailHeld = '';
-    const name = m === 'lift' ? 'On the lift' : trailHeld || (p.skisOn ? 'Open slope' : 'On foot');
-    if (shown.name !== name) { shown.name = name; $('hName').textContent = name; mark($('hTrail').firstElementChild, m === 'lift' ? '' : levelOf(name)); }
+    const indoors = m === 'tram' || m === 'tunnel', told2 = indoors && skier.prompt ? skier.prompt.text : '', queue = /^Next tram/.test(told2), docked = m === 'tram' && info && tram && !skier.prompt && info.progress <= 0 && [0, 1].some((c) => { const o = tram.pose(c, clock, {}); return o.state === 'docked' && Math.abs(o.left - info.seconds) < 0.3; }); // indoors: the tram with its halls, and the tunnel
+    const name = m === 'lift' ? 'On the lift' : m === 'tunnel' ? 'In the tunnel' : m === 'tram' ? (info && (info.progress > 0 || docked) ? 'On the tram' : 'At the tram') : trailHeld || (p.skisOn ? 'Open slope' : 'On foot');
+    if (shown.name !== name) { shown.name = name; $('hName').textContent = name; mark($('hTrail').firstElementChild, m === 'lift' || indoors ? '' : levelOf(name)); }
     setText('hMph', String(Math.round(Math.abs(st.speed || 0) * MPH))); setText('hDown', Math.round(down * FT).toLocaleString('en-US') + ' ft'); setText('hRuns', String(runs));
     let moved = show('prompt', !!q);
     if (q) { setText('pKey', q.key); setText('pText', q.text); promptAge += dt; if (promptAge > 0.8 && spoken !== q.text) { spoken = q.text; say(q.text + (usesTouch() ? '' : ', ' + q.key)); } } else promptAge = 0;
     moved = show('ride', !!info) || moved;
     if (info) {
-      setText('rName', info.name); setText('rLeft', clockText(Math.ceil(Math.max(0, info.seconds || 0))) + ' left'); $('rBar').style.transform = `scaleX(${clamp(info.progress, 0, 1).toFixed(3)})`;
-      setText('rHint', usesTouch() ? 'Hold Faster to speed up' : 'Hold Shift to speed up');
+      const time = clockText(Math.ceil(Math.max(0, info.seconds || 0))), dock = m === 'tram' && (info.progress <= 0 || info.progress >= 1), faster = usesTouch() ? 'Hold Faster to ' : 'Hold Shift to ';
+      setText('rName', info.name); setText('rLeft', !dock ? time + ' left' : queue ? told2 : q && q.key === 'E' ? 'Doors open' : info.progress >= 1 ? 'You have arrived' : docked ? 'Leaves in ' + time : info.seconds > 0 ? 'Next tram in ' + time : 'Boarding'); $('rBar').style.transform = `scaleX(${clamp(info.progress, 0, 1).toFixed(3)})`;
+      const hurry = indoors && skier.prompt && skier.prompt.key === 'Shift'; // the tram and the tunnel cannot always go faster
+      setText('rHint', !indoors ? faster + 'speed up' : hurry ? faster + (queue ? 'shorten the wait' : 'speed up') : !dock ? 'Enjoy the view' : info.progress >= 1 ? 'Everybody off' : docked ? 'Stand where you like' : 'The red and blue cabins take turns');
     }
     if (usesTouch()) {
       const key = q && q.key;
-      const acts = { use: key === 'E', skis: m === 'walk' || (m === 'ski' && Math.abs(st.speed || 0) < 1.5), jump: m === 'ski', hurry: m === 'lift', reset: m === 'fall' || key === 'R' };
+      const acts = { use: key === 'E', skis: m === 'walk' || (m === 'tram' && !(info && info.progress > 0 && info.progress < 1)) || (m === 'ski' && Math.abs(st.speed || 0) < 1.5), jump: m === 'ski', hurry: m === 'lift' || (indoors && !!skier.prompt && skier.prompt.key === 'Shift'), reset: m === 'fall' || key === 'R' };
       for (const b of $('act').children) {
         const a = b.dataset.act; if (b.hidden === !acts[a]) continue;
         b.hidden = !acts[a]; moved = true; if (b.hidden && a in holdBtn) { holdBtn[a] = false; b.classList.remove('held'); }
       }
       const label = p.skisOn ? 'Skis off' : 'Skis on'; if (shown.skis !== label) { shown.skis = label; $('act').querySelector('[data-act=skis]').textContent = label; }
-      const ride = m === 'lift' ? 'Get off' : 'Lift'; if (shown.use !== ride) { shown.use = ride; $('act').querySelector('[data-act=use]').textContent = ride; }
+      const board = m === 'lift' ? 'Get off' : m === 'tram' ? 'Walk in' : q && /tram/i.test(q.text) ? 'Tram' : q && /tunnel/.test(q.text) ? 'Tunnel' : 'Lift'; if (shown.use !== board) { shown.use = board; $('act').querySelector('[data-act=use]').textContent = board; }
     }
     if (moved) measureUI();
   }
@@ -1016,7 +1066,7 @@
       startSki({ ...((b.dataset.from === 'here' ? spotBelow() : baseSpot(s)) || {}), lock: e.detail > 0 });
     });
     setBase(site.bases[0]);
-    document.querySelectorAll('.mountains').forEach((b) => { b.hidden = Object.keys(NV.data).length < 2; b.onclick = toMountains; });
+    document.querySelectorAll('.mountains').forEach((b) => { b.hidden = Object.keys(expected()).length < 2; b.onclick = toMountains; });
     document.addEventListener('pointerdown', (e) => { if (!$('skiMenu').hidden && !e.target.closest('#skiMenu, #ski')) openSkiMenu(false); });
     $('resume').onclick = (e) => resume(e.detail > 0);
     $('pickTrail').onclick = () => { peek(true); const b = (!usesTouch() && $('places').querySelector('input')) || $('places').querySelector('button'); if (b) b.focus(); };

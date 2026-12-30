@@ -43,8 +43,11 @@ button { font: inherit; color: inherit; background: none; border: 0; padding: 0;
 .mark.novice { background: #16834a; border-radius: 50%; }
 .mark.intermediate { background: #1c5dc0; }
 .mark.advanced { background: #0c1114; transform: rotate(45deg) scale(.86); }
+.mark.expert { position: relative; width: 23px; }
+.mark.expert::before, .mark.expert::after { content: ""; position: absolute; left: 0; top: 0; width: 11px; height: 11px; background: #0c1114; transform: rotate(45deg) scale(.86); } .mark.expert::after { left: 12px; }
 .mark.sled { background: #c25414; clip-path: polygon(50% 0, 100% 100%, 0 100%); }
 :root[data-time=night] .group .mark { box-shadow: 0 0 0 1.5px #fff; }
+:root[data-time=night] .group .mark.expert { box-shadow: none; } :root[data-time=night] .group .mark.expert::before, :root[data-time=night] .group .mark.expert::after { box-shadow: 0 0 0 1.5px #fff; }
 :root[data-time=night] .group .mark.sled { box-shadow: none; background: #f08a4b; }
 
 .panel { position: fixed; background: var(--panel); color: var(--text); border: 1px solid var(--ink); border-radius: 3px; }
@@ -291,6 +294,7 @@ dialog p { margin: 0 18px 16px; color: var(--soft); max-width: 62ch; }
     <dt>Slow down and stop</dt><dd>S. Keep holding it to stop.</dd>
     <dt>Jump</dt><dd>Hold Space to crouch, let go to pop</dd>
     <dt>Ride a lift</dt><dd>E when you stand near one. Hold Shift to speed up the ride. You get off by yourself at the top.</dd>
+    <dt>Tram and tunnel</dt><dd>At Snowbird, E boards the tram: wait in the hall, walk in with E, step off with F. The tunnel near the top of Peruvian carries you through to Mineral Basin on your skis, one way.</dd>
     <dt>Other skiers</dt><dd>Leave them some room, above all the small ones. If you bump into someone you both go down, and you both get up again. The Skiers buttons, next to Quality, set how many there are.</dd>
     <dt>Get up</dt><dd>R, after a fall or when stuck</dd>
     <dt>Sound</dt><dd>M turns it off and on</dd>

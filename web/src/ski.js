@@ -26,7 +26,11 @@
     muGlade: 0.05, belt: 0.7,                // thinned woods; conveyor carpet, m/s
   };
 
+  // Snowbird only (a map with bowls): deep snow, cliffs, decks to walk on, the tram and the tunnel. The two older mountains never enter these branches
+  const P = { mu: 0.011, drag: 0.0015, w: 10, wide: 0.18, loose: 0.24, sink: 0.12, muRock: 0.1, land: 8.6, landSoft: 11, landRock: 6.5, fast: 0.0011 };
+
   NV.createSkier = function (world, engine, models) {
+    const alpine = !!world.bowls, tram = alpine ? models.tram || (NV.createTram ? NV.createTram(world, engine, models) : null) : null, tunnel = alpine ? models.tunnel || (NV.createTunnel ? NV.createTunnel(world, engine, models) : null) : null;
     const SX = engine.W || 2000, SZ = engine.D || 2000, site = world.site || {}, dense = world.trails.length > 40; // map size in metres; a big mountain with long, crossing runs
     const hAt = engine.heightAt, clsAt = (x, z) => engine.cls[clamp(Math.round(z), 0, SZ - 1) * SX + clamp(Math.round(x), 0, SX - 1)];
 
@@ -37,8 +41,13 @@
       srf.y = (4 * e + 2 * (b + d + f + h) + a + c + g + i) / 16;
       srf.gx = (c + 2 * f + i - a - 2 * d - g) / (8 * r); srf.gz = (g + 2 * h + i - a - 2 * b - c) / (8 * r);
       if (belts.length) srf.y += beltAt(x, z) * 0.24;
+      if (room) { srf.y = room(x, z); srf.gx = srf.gz = 0; } else if (decks.length) { const d = deckAt(x, z); if (d > srf.y - 0.02) { srf.y = d; srf.gx = deck.gx; srf.gz = deck.gz; } }
       return srf;
     }
+    // bridges and platforms: they carry you once your feet are at their height or above, so you can also go underneath
+    let room = null; const deck = { gx: 0, gz: 0 }, decks = (models.decks || []).filter((d) => d && d.pts && d.pts.length > 2).map((d) => ({ p: d.pts, y: d.y, x0: min(...d.pts.map((q) => q[0])), x1: max(...d.pts.map((q) => q[0])), z0: min(...d.pts.map((q) => q[1])), z1: max(...d.pts.map((q) => q[1])) }));
+    function deckAt(x, z) { let m = -1e9; for (const d of decks) if (x >= d.x0 && x <= d.x1 && z >= d.z0 && z <= d.z1 && inPoly(x, z, d.p)) { const f = typeof d.y === 'function', y = f ? d.y(x, z) : d.y; if (y > m && s.y > y - 0.6) { m = y; deck.gx = f ? (d.y(x + 0.4, z) - d.y(x - 0.4, z)) / 0.8 : 0; deck.gz = f ? (d.y(x, z + 0.4) - d.y(x, z - 0.4)) / 0.8 : 0; if (!(abs(deck.gx) < 3 && abs(deck.gz) < 3)) deck.gx = deck.gz = 0; } } return m; }
+    const under = (x, z) => (room ? room(x, z) : decks.length ? max(hAt(x, z), deckAt(x, z)) : hAt(x, z)); // what a boot or a ski stands on
 
     // ---------- things to bump into
     const CELL = 4, NC = Math.ceil(SX / CELL), ND = Math.ceil(SZ / CELL), tr = engine.trees, head = new Int32Array(NC * ND).fill(-1), next = new Int32Array(tr.length / 5);
@@ -52,18 +61,18 @@
     const inPoly = (x, z, p) => { let c = false; for (let i = 0, j = p.length - 1; i < p.length; j = i++) if (p[i][1] > z !== p[j][1] > z && x < ((p[j][0] - p[i][0]) * (z - p[i][1])) / (p[j][1] - p[i][1]) + p[i][0]) c = !c; return c; };
     const np = [0, 0, 0, 0, 0];
     const nearest = (x, z, p, closed) => { let m = 1e9; for (let i = 0; i < p.length - (closed ? 0 : 1); i++) { const a = p[i], b = p[(i + 1) % p.length], dx = b[0] - a[0], dz = b[1] - a[1], k = clamp(((x - a[0]) * dx + (z - a[1]) * dz) / (dx * dx + dz * dz || 1), 0, 1), px = a[0] + dx * k, pz = a[1] + dz * k, d = hypot(x - px, z - pz); if (d < m) { m = d; np[0] = px; np[1] = pz; np[3] = dx; np[4] = dz; } } np[2] = m; const l = hypot(np[3], np[4]) || 1; np[3] /= l; np[4] /= l; return m; };
-    const box = (p, line) => ({ p, line: !!line, x0: min(...p.map((q) => q[0])) - 1, x1: max(...p.map((q) => q[0])) + 1, z0: min(...p.map((q) => q[1])) - 1, z1: max(...p.map((q) => q[1])) + 1 });
-    const addPoly = (p, line) => { const q = box(p, line); file(polyIn, q, q.x0, q.x1, q.z0, q.z1); };
+    let feetY = null; const box = (p, line) => ({ p, line: !!line, x0: min(...p.map((q) => q[0])) - 1, x1: max(...p.map((q) => q[0])) + 1, z0: min(...p.map((q) => q[1])) - 1, z1: max(...p.map((q) => q[1])) + 1 });
+    const addPoly = (p, line, y0, y1) => { const q = box(p, line); if (Number.isFinite(y0) || Number.isFinite(y1)) { q.lo = Number.isFinite(y0) ? y0 : -1e9; q.hi = Number.isFinite(y1) ? y1 : 1e9; } file(polyIn, q, q.x0, q.x1, q.z0, q.z1); };
     const chairs = world.lifts.filter((l) => l.type === 'chair_lift');
     const area = (p) => abs(p.reduce((s, a, i) => { const b = p[(i + 1) % p.length]; return s + a[0] * b[1] - b[0] * a[1]; }, 0)) / 2;
-    for (const b of world.buildings) { // two small footprints on lift terminals are raised drive housings: you ski under them
+    for (const b of world.buildings) { if (b.solid === false) continue; // two small footprints on lift terminals are raised drive housings: you ski under them
       if (!b.name && area(b.pts) < 60 && chairs.some((l) => [l.pts[0], l.pts[l.pts.length - 1]].some((t) => inPoly(t[0], t[1], b.pts) || nearest(t[0], t[1], b.pts, true) < 2.5))) continue;
       addPoly(b.pts);
       if (b.name === 'Main Lodge') addPoly([[945, 954], [940.1, 952.9], [935.9, 971.1], [957, 976], [958, 971], [942, 967]]); // its deck
     }
     const solids = models.solids || [], made = (kind) => solids.some((q) => q.kind === kind); // `line` marks an open one: a rope fence or a sign
     for (const q of solids) { // parked cars, snow guns, lift towers, hand-built places
-      const p = Array.isArray(q) ? q : q.pts || q.p; if (p) { if (p.length > (q.line ? 1 : 2)) addPoly(p, q.line); } else if (q.r > 0) addPost(q.x, q.z, !q.kind && q.r <= 0.36 ? q.r * 0.6 : q.r); } // people stand close together but let you squeeze by
+      const p = Array.isArray(q) ? q : q.pts || q.p; if (p) { if (p.length > (q.line ? 1 : 2)) addPoly(p, q.line, q.y0, q.y1); } else if (q.r > 0) addPost(q.x, q.z, !q.kind && q.r <= 0.36 ? q.r * 0.6 : q.r); } // people stand close together but let you squeeze by
 
     // ---------- glades: woods thinned for skiing. Thin trunks, softer landings, snow that has been skied
     const glades = (world.glades || []).map((g) => ({ ...box(g.pts), name: g.name || '' })), gladeAt = (x, z) => { for (const g of glades) if (x > g.x0 && x < g.x1 && z > g.z0 && z < g.z1 && inPoly(x, z, g.p)) return g; return null; };
@@ -130,9 +139,12 @@
         sc += min(clear, 2) * 2; let open = 0; for (let d = 1; d <= 34; d += 1.5) { const ax = x + sin(h) * d, az = z - cos(h) * d; if (clearance(ax, az, 3) < 1.6 || !snowy(ax, az)) break; open = d; }
         sc += open * 0.35; const ax = x + sin(h) * 14, az = z - cos(h) * 14; sc += clamp((hAt(x, z) - hAt(ax, az)) * 1.2, -4, 3.5); // toward a mild descent
         for (const t of world.trails) if (nearest(ax, az, t.pts) < 12) { sc += 3; break; }
-        if (sc > best) { best = sc; L.exit = P; L.bend = bend; L.open = open; }
+        if (alpine) { sc = -abs(bend) * 0.8 - straight * 0.15 + min(clear, 2) * 2 - (clear < 0.9 ? 60 : 0) + (bend < -0.5 && straight < 3 ? -6 : 0); let y1 = hAt(x, z); for (let d = 3; d <= 72; d += 3) { const ax = x + sin(h) * d, az = z - cos(h) * d, y2 = hAt(ax, az), q = (y1 - y2) / 3, w = d < 40 ? 1 : 0.5; y1 = y2; sc -= (max(0, q - 0.33) * 14 + max(0, 0.015 - q) * 22) * w; if (clearance(ax, az, 3) < 1.6 || !snowy(ax, az)) sc -= d < 36 ? 2.5 : 0.6; } } // up on the ridges: the way off that stays gentle for the first seventy metres
+        if (sc > best) { best = sc; L.exit = P; L.bend = bend; L.open = open; L.exitYaw = h; }
       }
     }
+
+    if (alpine) lifts.forEach((l, i) => { models.chairPaths[i].exitYaw = l.exitYaw; }); // read by the crowd
 
     // ---------- state. Everything in `s` is stepped at 120 Hz and interpolated for display from `p`
     const s = { x: 0, y: 0, z: 0, vx: 0, vy: 0, vz: 0, h: 0, w: 0, edge: 0, edgeV: 0, brake: 0, wedge: 0, tuck: 0, crouch: 0, fall: 0, sit: 0, bar: 0, run: 0, skid: 0, carve: 0, mu: 0.03,
@@ -145,6 +157,8 @@
 
     let mode = 'walk', stage = '', skisOn = false, air = false, airT = 0, acc = 0, time = 0, lookY = 0, lookP = 0, idle = 9, held = false, hs = 0, lastSide = 1, fallT = 0, fallSide = 1, fallAmp = 1, fallMin = 3.4, knocked = false, safe = 0, stillT = 0, shot = 0;
     let L = null, slot = 0, pull = 0, lastPull = 0, rideD = 0, lastD = 0, guide = null, rideT = 0, towerI = 0, offRope = 0, runDrop = 0, trailT = 0, trailI = -1, skateT = 0, pastT = 0, pastS = 0, exitEase = 1, scoop = 0, clock = 0, booked = null, arrived = false, seatI = -1, seatIn = 0, wantIn = 0, skipped = 0;
+    let pow = 0, sink = 0, ride = null, stuckT = 0; // deep snow under the skis 0..1, how far they are in, the tram or tunnel trip, pushing without moving
+    const afoot = () => mode === 'walk' || mode === 'tram';
     const swing = [-1, -1], from = [{ x: 0, z: 0, h: 0 }, { x: 0, z: 0, h: 0 }], inp = { fwd: 0, right: 0, jump: false, sprint: false };
     const foot = () => ({ x: 0, y: 0, z: 0, yaw: 0, pitch: 0, roll: 0, down: true });
     const skier = { active: false, mode, eye: { x: 0, y: 0, z: 0, yaw: 0, pitch: 0, roll: 0, fov: T.fov }, timeScale: 1,
@@ -152,31 +166,33 @@
       at: { x: 0, y: 0, z: 0, px: 0, py: 0, pz: 0, vx: 0, vy: 0, vz: 0, dt: 0, t: 0 }, radius: 0.3, chair: null, safe: 0,
       feet: [foot(), foot()], spray: { amount: 0, side: 0, x: 0, y: 0, z: 0, vx: 0, vy: 0, vz: 0 }, prompt: null, liftInfo: null,
       stats: { speed: 0, topSpeed: 0, vertical: 0, runs: 0, trail: '', airBest: 0 }, events: [], tuning: T, lifts, begin, step, trailhead, knock, nudge, end() { unbook(); skier.chair = null; skier.active = false; skier.timeScale = 1; } };
-    engine.pushOut = (x, z, r, out) => { const b = push(x, z, r); out.x = hit.x; out.z = hit.z; out.nx = hit.nx; out.nz = hit.nz; return b; }; // the same trunks, posts and walls for everybody on the hill
+    engine.pushOut = (x, z, r, out, y) => { const keep = feetY; feetY = y === undefined ? null : y; const b = push(x, z, r); feetY = keep; out.x = hit.x; out.z = hit.z; out.nx = hit.nx; out.nz = hit.nz; return b; }; // the same trunks, posts and walls for everybody on the hill
     const emit = (type, force) => { if (skier.events.length > 63) skier.events.shift(); skier.events.push({ type, force: clamp(force, 0, 1) }); };
     // small leftovers when a mode hands over to another: shown as an offset that melts away
     const melt = { t: 1, eye: [0, 0, 0, 0, 0, 0], feet: [[0, 0, 0, 0, 0, 0], [0, 0, 0, 0, 0, 0]], want: false };
 
+    const surfAt = (x, z) => { if (decks.length) s.y = 1e9; return surf(x, z).y; }, srfOf = (x, z) => surf(x, z);
     const kick = (v) => { s.kneeV -= v; };
     const speed = () => hypot(s.vx, s.vz);
     function setMode(m) {
       if (m === mode) return;
-      if (m === 'walk') { s.cam += lookY; p.cam += lookY; lookY = 0; s.camV = p.camV = 0; swing[0] = swing[1] = -1; }
-      if (mode === 'walk') { lookY = 0; }
+      if (m === 'walk' || m === 'tram') { s.cam += lookY; p.cam += lookY; lookY = 0; s.camV = p.camV = 0; swing[0] = swing[1] = -1; }
+      if (afoot()) { lookY = 0; }
       mode = m; melt.want = true;
     }
     function setSkis(on) { if (skisOn === on) return; skisOn = on; emit(on ? 'skisOn' : 'skisOff', 0.6); kick(0.7); melt.want = true;
       if (!on) for (let i = 0; i < 2; i++) { const q = skier.feet[i]; s['fx' + i] = q.x; s['fz' + i] = q.z; s['fh' + i] = near(s.h, q.yaw); s['fl' + i] = 0; for (const k of ['fx', 'fz', 'fh', 'fl']) p[k + i] = s[k + i]; } }
 
     function place(x, z, yaw, m, skis) { // put the player down somewhere with everything at rest
+      room = ride = null; pow = sink = stuckT = 0;
       const vel = KEYS.filter((k) => k.endsWith('V')); for (const k of vel) s[k] = 0;
-      Object.assign(s, { x, z, y: surf(x, z).y, vx: 0, vy: 0, vz: 0, h: yaw, w: 0, edge: 0, brake: 0, wedge: 0, tuck: 0, crouch: 0, fall: 0, sit: 0, bar: 0, run: 0, skid: 0, carve: 0, cam: yaw, bp: 0, eh: skis ? T.eyeSki + 0.12 : T.eyeWalk, knee: 0, roll: 0, fo: 0.06, so: 0, fov: T.fov, bump: 0, sway: 0, tilt: 0, rum: 0, amp: 0, u: 0, uv: 0, mu: T.muSnow, pole: 0, skate: 0, walk: 0 });
+      Object.assign(s, { x, z, y: surfAt(x, z), vx: 0, vy: 0, vz: 0, h: yaw, w: 0, edge: 0, brake: 0, wedge: 0, tuck: 0, crouch: 0, fall: 0, sit: 0, bar: 0, run: 0, skid: 0, carve: 0, cam: yaw, bp: 0, eh: skis ? T.eyeSki + 0.12 : T.eyeWalk, knee: 0, roll: 0, fo: 0.06, so: 0, fov: T.fov, bump: 0, sway: 0, tilt: 0, rum: 0, amp: 0, u: 0, uv: 0, mu: T.muSnow, pole: 0, skate: 0, walk: 0 });
       for (let i = 0; i < 2; i++) { s['fx' + i] = x + cos(yaw) * (i * 2 - 1) * 0.13; s['fz' + i] = z + sin(yaw) * (i * 2 - 1) * 0.13; s['fh' + i] = yaw; s['fl' + i] = 0; swing[i] = -1; }
       unbook(); seatIn = wantIn = 0; skier.chair = null; safe = 0; knocked = false; mode = m; skisOn = skis; air = false; airT = 0; L = null; stage = ''; guide = null; lookY = 0; lookP = 0; hs = 0; lastSide = fallSide = 1; shot = stillT = fallT = skateT = pastT = 0; held = false; runDrop = 0; melt.t = 1; melt.want = false; fresh = true; skier.timeScale = 1; sync(); acc = 0;
     }
     function safeSnow(x, z) { // nearest open snow with room around it
       let best = null, bs = 1e9; x = clamp(x, 20, SX - 20); z = clamp(z, 20, SZ - 20);
-      for (let r = 0; r < 400 && !(best && r > bs); r += r < 12 ? 1 : 4) for (let a = 0, n = max(1, Math.round((TAU * r) / 3)); a < n; a++) { const q = (a / n) * TAU, X = x + sin(q) * r, Z = z - cos(q) * r; if (X < 15 || Z < 15 || X > SX - 16 || Z > SZ - 16 || !snowy(X, Z)) continue; const g = surf(X, Z), sl = hypot(g.gx, g.gz); if (sl > 0.5 || clearance(X, Z, 2.5) < 2.2) continue; const sc = r + sl * 4; if (sc < bs) { bs = sc; best = [X, Z]; } }
+      for (let r = 0; r < 400 && !(best && r > bs); r += r < 12 ? 1 : 4) for (let a = 0, n = max(1, Math.round((TAU * r) / 3)); a < n; a++) { const q = (a / n) * TAU, X = x + sin(q) * r, Z = z - cos(q) * r; if (X < 15 || Z < 15 || X > SX - 16 || Z > SZ - 16 || !snowy(X, Z)) continue; const g = surf(X, Z), sl = hypot(g.gx, g.gz); if (sl > (alpine ? 0.72 : 0.5) || clearance(X, Z, 2.5) < 2.2) continue; const sc = r + sl * 4; if (sc < bs) { bs = sc; best = [X, Z]; } }
       return best || [x, z];
     }
     const across = (x, z, h) => { const g = surf(x, z); if (hypot(g.gx, g.gz) < 0.05) return h; const a = atan2(-g.gz, -g.gx), b = a + PI, open = (q) => { let d = 1; while (d < 12 && clearance(x + sin(q) * d, z - cos(q) * d, 1) > 0.8) d++; return d; }; // level line, on the side with more room
@@ -219,7 +235,7 @@
         const a = cellX(x - 0.9), b = cellX(x + 0.9), c = cellZ(z - 0.9), d = cellZ(z + 0.9);
         for (let j = c; j <= d; j++) for (let i = a; i <= b; i++) for (let k = head[j * NC + i]; k >= 0; k = next[k]) circle(tr[k * 5], tr[k * 5 + 2], trunk(k), thin[k]);
         for (const q of around(postIn, x, z)) if (abs(q[0] - x) < q[2] + 1.05 && abs(q[1] - z) < q[2] + 1.05) circle(q[0], q[1], q[2]);
-        for (const q of around(polyIn, x, z)) { if ((duck && q.line) || x < q.x0 || x > q.x1 || z < q.z0 || z > q.z1) continue; const inside = !q.line && inPoly(x, z, q.p), dd = nearest(x, z, q.p, !q.line); if (!inside && dd >= r) continue;
+        for (const q of around(polyIn, x, z)) { if ((duck && q.line && q.lo === undefined) || (q.lo !== undefined && feetY !== null && (feetY > q.hi || feetY < q.lo)) || x < q.x0 || x > q.x1 || z < q.z0 || z > q.z1) continue; const inside = !q.line && inPoly(x, z, q.p), dd = nearest(x, z, q.p, !q.line); if (!inside && dd >= r) continue;
           let ux = x - np[0], uz = z - np[1]; const l = hypot(ux, uz) || 1e-6; ux /= l; uz /= l; if (inside) { ux = -ux; uz = -uz; } x = np[0] + ux * (r + 0.001); z = np[1] + uz * (r + 0.001); hit.nx += ux; hit.nz += uz; hit.n++; any = true; if (q.line) hit.soft = 1; }
         if (!any) break; }
       hit.x = x; hit.z = z; const l = hypot(hit.nx, hit.nz); if (l > 1e-6) { hit.nx /= l; hit.nz /= l; }
@@ -227,7 +243,7 @@
     }
     const EDGES = [['x', 'vx', SX], ['z', 'vz', SZ]];
     function collide(r, duck) { // returns the speed of the blow
-      let blow = 0;
+      let blow = 0; if (room) return 0; feetY = s.y;
       if (push(s.x, s.z, r, duck)) { s.x = hit.x; s.z = hit.z; const vn = s.vx * hit.nx + s.vz * hit.nz; if (vn < 0) { blow = -vn; s.vx -= vn * hit.nx; s.vz -= vn * hit.nz; } }
       const E = 14; // soft edge of the world
       for (const [k, v, S] of EDGES) { const lo = E - s[k], hi = s[k] - (S - 1 - E); if (lo > 0) s[v] += (lo * 6 - min(0, s[v]) * 4) * DT; if (hi > 0) s[v] -= (hi * 6 + max(0, s[v]) * 4) * DT; if (s[k] < 6 || s[k] > S - 7) { s[k] = clamp(s[k], 6, S - 7); s[v] = 0; } }
@@ -245,18 +261,28 @@
       if (!air && !was) airT = 0;
       return blow;
     }
-    const surfaceFriction = (x, z) => { const c = clsAt(x, z); if (c === 1 && glades.length && gladeAt(x, z)) return T.muGlade; return c === 5 ? T.muGroomed : c === 0 ? T.muSnow : c === 1 ? T.muWoods : c === 4 ? T.muIce : T.muPaved; };
+    const surfaceFriction = (x, z) => { const c = clsAt(x, z); if (alpine) { if (room || (decks.length && deckAt(x, z) > hAt(x, z))) return 0.045; if (c === 7) return P.muRock; if (c === 6) return 0.05; if (c === 1) return 0.055; } if (c === 1 && glades.length && gladeAt(x, z)) return T.muGlade; return c === 5 ? T.muGroomed : c === 0 ? T.muSnow : c === 1 ? T.muWoods : c === 4 ? T.muIce : T.muPaved; };
+
+    // ---------- deep snow and cliffs (Snowbird)
+    // how soft it is: groomed runs 0, wind-packed ribs 0.4, sheltered powder 1. Patches some 40 m across, the same every time
+    const h2 = (i, j) => { let h = Math.imul(i, 374761393) ^ Math.imul(j, 668265263); h = Math.imul(h ^ (h >>> 13), 1274126177); return ((h ^ (h >>> 16)) >>> 0) / 4294967296; };
+    function softness(x, z) { const c = clsAt(x, z); if (c !== 0 && c !== 1) return 0; const u = x / 41, v = z / 41, i = floor(u), j = floor(v), a = smooth(0, 1, u - i), b = smooth(0, 1, v - j), n = mix(mix(h2(i, j), h2(i + 1, j), a), mix(h2(i, j + 1), h2(i + 1, j + 1), a), b); return c === 1 ? 0.75 + 0.25 * n : 0.4 + 0.6 * smooth(0.25, 0.65, n); }
+    function powder() { const soft = mode === 'ski' && !air && !room && !(decks.length && deckAt(s.x, s.z) > -1e8) ? softness(s.x, s.z) : 0, v = speed(); pow += (soft - pow) * (1 - exp(-(air ? 2 : 5) * DT)); const deep = mode === 'fall' ? 0.13 * softness(s.x, s.z) : skisOn ? pow * P.sink * (1 - 0.6 * smooth(3, 13, v)) : 0; sink += ((air ? 0 : deep) - sink) * (1 - exp(-5 * DT)); }
+    function touch(blow, wasAir, flew) { // the snow turns the speed instead of eating it; a hard landing is a wipeout
+      if (!wasAir) blow -= G * T.stick * DT; if (blow <= 0) return false; const g = surf(s.x, s.z), D = 1 + g.gx * g.gx + g.gz * g.gz, k = wasAir ? 0.8 : 1; s.vx -= (g.gx * blow * k) / D; s.vz -= (g.gz * blow * k) / D; s.vy = g.gx * s.vx + g.gz * s.vz;
+      const n = blow / sqrt(D), rock = clsAt(s.x, s.z) === 7; if (!wasAir || n < (rock ? P.landRock : mix(P.land, P.landSoft, softness(s.x, s.z))) || flew < 0.25) return false;
+      emit('crash', n / 16); emit('fall', n / 14); setMode('fall'); fallT = 0; fallAmp = 1.15; fallMin = 3.4; knocked = false; fallSide = lastSide; hs = 0; held = false; s.vx *= 0.7; s.vz *= 0.7; kick(1.6); return true; }
 
     // ---------- on foot
     function walkStep() {
-      const yaw = s.cam, f = inp.fwd, r = inp.right, l = max(1, hypot(f, r)), fast = inp.sprint;
-      let wx = (sin(yaw) * f + cos(yaw) * r) / l, wz = (-cos(yaw) * f + sin(yaw) * r) / l;
+      const yaw = s.cam, auto = mode === 'tram' && ride.go ? tramLead() : null, f = auto ? 1 : inp.fwd, r = auto ? 0 : inp.right, l = max(1, hypot(f, r)), fast = auto ? auto.fast : inp.sprint;
+      let wx = (sin(yaw) * f + cos(yaw) * r) / l, wz = (-cos(yaw) * f + sin(yaw) * r) / l; if (auto) { wx = auto.x; wz = auto.z; }
       const g = surf(s.x, s.z), want = hypot(wx, wz), climb = want > 0.01 ? (g.gx * wx + g.gz * wz) / want : 0, sp = (fast ? T.run : T.walk) * clamp(1 - max(0, climb) * 1.5 - max(0, -climb) * 0.4, 0.4, 1) * (f < 0 ? 0.75 : 1);
       if (!air) { const k = 1 - exp(-(want > 0.01 ? 8 : 11) * DT); s.vx += (wx * sp - s.vx) * k; s.vz += (wz * sp - s.vz) * k; if (want < 0.01 && speed() < 0.02) s.vx = s.vz = 0; }
-      if (inp.jump && !held && !air) { s.vy = max(0, s.vy) + 2.7; air = true; airT = 0; s.y += 0.001; emit('jump', 0.3); }
+      if (inp.jump && !held && !air && mode !== 'tram') { s.vy = max(0, s.vy) + 2.7; air = true; airT = 0; s.y += 0.001; emit('jump', 0.3); }
       held = inp.jump;
       s.x += s.vx * DT; s.z += s.vz * DT; if (!air && belts.length && beltAt(s.x, s.z) > 0.5) { const q = T.belt * DT; for (const k of ['x', 'fx0', 'fx1']) s[k] += belt.dx * q; for (const k of ['z', 'fz0', 'fz1']) s[k] += belt.dz * q; }
-      collide(0.35, true); vertical(3, 0.3);
+      if (mode === 'tram') tramWalls(); else collide(0.35, true); vertical(3, 0.3);
       const v = speed();
       // body turns toward where you look when you move, or when you look far round
       const d = wrap(yaw - s.h); s.h = near(s.h, s.h); if (v > 0.2) s.h += d * (1 - exp(-9 * DT)); else if (abs(d) > 0.7) s.h += (d - sign(d) * 0.7) * (1 - exp(-7 * DT));
@@ -293,21 +319,21 @@
       const e = s.edge; spring('edge', hs ? hs * 0.85 : st, abs(st) > abs(e) && st * e >= 0 ? T.edgeIn : T.edgeOut);
       // a pole touch as the skis roll from one side to the other
       if (e * s.edge < 0 && abs(s.edgeV) > 1.5 && v > 4 && on && !hs && !shot) { shot = 1; s.pole = 0.001; emit('pole', 0.3); }
-      ease('mu', surfaceFriction(s.x, s.z), 6); const ice = clsAt(s.x, s.z) === 4 ? 0.4 : 1;
+      ease('mu', surfaceFriction(s.x, s.z) + pow * P.mu, 6); const ice = clsAt(s.x, s.z) === 4 ? 0.4 : 1;
 
       // turning: the edged ski bends into an arc; when the snow cannot hold it, the tails wash out
       const E = s.edge * (0.72 + 0.28 * abs(s.edge)), fwdV = sin(s.h) * s.vx - cos(s.h) * s.vz;
       let want;
       if (air) want = s.w * 0.4 + st * 1.1;
       else if (hs) want = clamp((hs * 1.36 - slip) * 6.5, -4.6, 4.6);
-      else { const R = (T.radius + T.radiusV * v) * (1 + 0.35 * s.tuck) * (1 - 0.3 * s.wedge); want = (E * fwdV) / R + E * 1.7 * clamp(1 - v / 4.5, 0, 1) - 1.6 * clamp(slip, -1.2, 1.2) * smooth(1, 4, v); }
-      s.w += (want - s.w) * (1 - exp(-(air ? 3 : 20) * DT)); s.h += s.w * DT;
+      else { const R = (T.radius + T.radiusV * v) * (1 + 0.35 * s.tuck) * (1 - 0.3 * s.wedge) * (1 + P.wide * pow); want = (E * fwdV) / R + E * 1.7 * clamp(1 - v / 4.5, 0, 1) - 1.6 * clamp(slip, -1.2, 1.2) * smooth(1, 4, v); }
+      s.w += (want - s.w) * (1 - exp(-(air ? 3 : pow > 0 ? mix(20, P.w, pow) : 20) * DT)); s.h += s.w * DT;
 
       if (on) {
         s.vx -= ((G * gx) / D) * DT; s.vz -= ((G * gz) / D) * DT;
         const fx = sin(s.h), fz = -cos(s.h), rx = cos(s.h), rz = sin(s.h); let vf = s.vx * fx + s.vz * fz, vr = s.vx * rx + s.vz * rz;
         // sideways hold
-        const base = hs ? T.gripStop + steep * 0.9 : mix(T.grip, T.gripEdge, abs(s.edge)), hold = base * ice * (abs(vr) > 1.6 && !hs ? 0.85 : 1); const cut = clamp(vr, -hold * DT, hold * DT); vr -= cut;
+        const base = hs ? T.gripStop + steep * 0.9 : mix(T.grip, T.gripEdge, abs(s.edge)), hold = base * ice * (abs(vr) > 1.6 && !hs ? 0.85 : 1) * (hs ? 1 : 1 - P.loose * pow); const cut = clamp(vr, -hold * DT, hold * DT); vr -= cut;
         ease('skid', smooth(0.25, 4.5, abs(vr)), 14); ease('carve', abs(s.edge) * smooth(3, 8, v) * (1 - smooth(0.3, 2.5, abs(vr))), 9);
         // skating and poling
         let push = 0; const down0 = (-(gx * fx + gz * fz) * G) / D, top = T.skateTop + (dense ? T.skateLong : 0) * smooth(8, 15, skateT), go = inp.fwd > 0 && v < top && !hs; skateT = go ? min(15, skateT + DT) : max(0, skateT - DT * 2); // on a long flat you find your rhythm
@@ -315,11 +341,11 @@
           const c = s[flat]; push = T.skate * inp.fwd * clamp((top - v) / 1.4, 0, 1) * (flat === 'skate' ? 0.55 + 0.9 * sin(TAU * c) ** 2 : 0.35 + 1.3 * sin(PI * min(1, c * 1.6)) ** 2); push += (s.mu * G + max(0, -down0)) * inp.fwd * clamp((1.2 - v) / 0.5, 0, 1); vf += push * DT; } // a slow shuffle works anywhere, even uphill or on tarmac
         else for (const k of CYC) if (k !== 'walk' && s[k] > 0) { s[k] += DT * (shot && k === 'pole' ? 2 : 1.4); if (s[k] >= 1) { s[k] = 0; if (k === 'pole') shot = 0; } }
         // glide friction, drag, wedge; edges stop you from running backwards
-        const k = mix(T.drag, T.dragTuck, max(s.tuck, s.crouch * 0.4)); let dec = s.mu * G + k * v * v + T.dragFast * max(0, v - T.fast) * v * v + T.dragEdge * abs(E) * smooth(1, 6, v) + s.wedge * T.wedge * smooth(0, 1, v + 0.4) * ice;
+        const k = mix(T.drag, T.dragTuck, max(s.tuck, s.crouch * 0.4)); let dec = s.mu * G + k * v * v + T.dragFast * max(0, v - T.fast) * v * v + P.drag * pow * v * v + (alpine ? P.fast * max(0, hypot(v, s.vy) - 19) * v * v : 0) + T.dragEdge * abs(E) * smooth(1, 6, v) + s.wedge * T.wedge * smooth(0, 1, v + 0.4) * ice;
         if (!go && v < 1.6 && down0 > 0) dec += down0 * 0.4 * (1 - v / 1.6); // creep away gently
         if (vf < 0) dec += 6.5; const df = min(abs(vf), dec * DT); vf -= sign(vf) * df;
         s.vx = fx * vf + rx * vr; s.vz = fz * vf + rz * vr;
-      } else { const k = exp(-T.dragTuck * v * DT); s.vx *= k; s.vz *= k; ease('skid', 0, 8); ease('carve', 0, 8); }
+      } else { const k = exp(-(alpine ? T.dragTuck * hypot(v, s.vy) + P.fast * max(0, hypot(v, s.vy) - 19) * v : T.dragTuck * v) * DT); if (alpine) s.vy *= k; s.vx *= k; s.vz *= k; ease('skid', 0, 8); ease('carve', 0, 8); }
 
       if (on && belts.length && v < 3 && beltAt(s.x, s.z) > 0.5 && sin(s.h) * belt.dx - cos(s.h) * belt.dz > 0.5) { const q = 1 - exp(-25 * DT); s.vx += (belt.dx * T.belt - s.vx) * q; s.vz += (belt.dz * T.belt - s.vz) * q; }
 
@@ -333,7 +359,8 @@
       if (hit.n && v < 4) { const ta = atan2(hit.nz, hit.nx), a = near(s.h, ta), b = near(s.h, ta + PI), c = abs(a - s.h) < abs(b - s.h) ? a : b; s.h += clamp(c - s.h, -1, 1) * (1 - exp(-3 * DT)); // leaning on something: the tips turn to slide past it
         if (dense && v < 1.5 && inp.fwd > 0 && (pastT += DT * 2) > 1.5) { if (!pastS) pastS = sign(cos(s.h - ta)) || 1; pastT = min(pastT, 4); s.vx += (hit.nz * pastS * 9 + hit.nx * 3) * DT; s.vz += (hit.nz * 3 - hit.nx * pastS * 9) * DT; } } // and pushing on works you round it
       if (pastT > 0) { pastT -= DT; if (pastT <= 0) pastS = 0; }
-      vertical(T.stick, 0.06);
+      if (alpine) { const was = air, flew = airT, b = vertical(T.stick, 0.06); if (touch(b, was, flew)) return; if (pow > 0.1 && on) s.kneeV += pow * smooth(4, 12, v) * 0.9 * sin(time * 5.1 + 0.02 * s.x) * DT; stuckT = v < 0.35 && inp.fwd > 0 ? stuckT + DT : 0; if (stuckT > 0 && v < 0.2 && stuckT > 2.5) { const g = surf(s.x, s.z), l = hypot(g.gx, g.gz) || 1, e = 3 * DT; s.vx += (sin(s.h) - (0.4 * g.gx) / l) * e; s.vz += (-cos(s.h) - (0.4 * g.gz) / l) * e; } }
+      else vertical(T.stick, 0.06);
       const dy = y0 - s.y; if (dy > 0) { skier.stats.vertical += dy; runDrop += dy; }
       v = speed(); const v3 = hypot(v, s.vy); if (v3 > skier.stats.topSpeed) skier.stats.topSpeed = v3;
       if (runDrop > 30 && s.y < lowest + 12 && v < 3) { skier.stats.runs++; runDrop = 0; }
@@ -358,21 +385,22 @@
     }
     // Somebody ran into you, or you into them. x, y, z: the change of velocity in m/s; force 0..1 how hard it looks; the same fall as hitting a tree, only softer for a soft hit
     function knock(q) {
-      if (!skier.active || mode === 'lift' || mode === 'fall' || safe > 0) return false;
+      if (!skier.active || mode === 'lift' || mode === 'fall' || safe > 0 || room) return false;
       const ix = clamp(num(q.x), -14, 14), iz = clamp(num(q.z), -14, 14), iy = clamp(num(q.y), 0, 1.5), f = clamp(Number.isFinite(q.force) ? q.force : hypot(ix, iz) / 10, 0, 1), v = speed(), ox = v > 0.4 ? s.vx : sin(s.h), oz = v > 0.4 ? s.vz : -cos(s.h);
       emit('crash', 0.25 + 0.5 * f); emit('fall', 0.3 + 0.6 * f); setMode('fall'); fallT = 0; fallAmp = mix(0.55, 1.1, f); fallMin = mix(2.5, 3.4, f); knocked = true; fallSide = sign(ox * iz - oz * ix) || 1; hs = 0; held = false; s.run = s.amp = 0;
       s.vx = (s.vx + ix) * 0.6; s.vz = (s.vz + iz) * 0.6; s.vy += iy * 0.6; kick(0.7 + 0.8 * f); skier.who = q.who === undefined ? null : q.who; return true;
     }
     function nudge(dx, dz, dvx, dvz) { // a shoulder against yours: moved a little, still on your feet
-      if (!skier.active || mode === 'lift') return; dx = clamp(num(dx), -0.6, 0.6); dz = clamp(num(dz), -0.6, 0.6);
+      if (!skier.active || mode === 'lift' || room) return; dx = clamp(num(dx), -0.6, 0.6); dz = clamp(num(dz), -0.6, 0.6);
       s.x += dx; s.z += dz; if (push(s.x, s.z, 0.35, mode === 'walk')) { dx += hit.x - s.x; dz += hit.z - s.z; s.x = hit.x; s.z = hit.z; } p.x += dx; p.z += dz; skier.at.x += dx; skier.at.z += dz; s.vx += num(dvx); s.vz += num(dvz);
     }
     function fallStep() {
-      fallT += DT; const v = speed(), g = surf(s.x, s.z); s.vx -= G * g.gx * DT; s.vz -= G * g.gz * DT; const k = max(0, 1 - ((5.5 + (knocked ? 9 * smooth(1.8, 4, fallT) : 0)) * DT) / max(v, 1e-3)); s.vx *= k; s.vz *= k; s.x += s.vx * DT; s.z += s.vz * DT; collide(0.45); vertical(1.5, 0.15);
+      fallT += DT; const v = speed(), g = surf(s.x, s.z), steep = alpine ? 1 + g.gx * g.gx + g.gz * g.gz : 1, rock = alpine && clsAt(s.x, s.z) === 7; s.vx -= ((G * g.gx) / steep) * DT; s.vz -= ((G * g.gz) / steep) * DT; const k = max(0, 1 - (((alpine ? (air ? 0 : rock ? 1.2 : 4.2 + 2.6 * smooth(2, 7, fallT)) : 5.5) + (knocked ? 9 * smooth(1.8, 4, fallT) : 0)) * DT) / max(v, 1e-3)); s.vx *= k; s.vz *= k; s.x += s.vx * DT; s.z += s.vz * DT; collide(0.45); const y0 = s.y; if (alpine) { const b = vertical(1.5, 0.15) - 1.6 * G * DT; if (b > 0) { const g2 = surf(s.x, s.z), D = 1 + g2.gx * g2.gx + g2.gz * g2.gz; s.vx -= (g2.gx * b * 0.6) / D; s.vz -= (g2.gz * b * 0.6) / D; } if (y0 > s.y) { skier.stats.vertical += y0 - s.y; runDrop += y0 - s.y; } } else vertical(1.5, 0.15);
       ease('fall', 1, 6); for (const q of ['tuck', 'crouch', 'brake', 'wedge', 'carve']) ease(q, 0, 8); ease('edge', 0, 8); s.edgeV = 0; s.pole = s.skate = 0; ease('skid', v > 0.5 ? 0.7 : 0, 8); s.w *= exp(-3 * DT); s.h += (s.w + fallSide * 1.6 * exp(-2.2 * fallT)) * DT;
       const a = exp(-2.3 * fallT) * fallAmp; spring('eh', 0.55, 7); spring('fo', 0.25, 6); spring('so', fallSide * 0.2, 6); spring('roll', fallSide * (0.95 + 0.55 * a * sin(9 * fallT)), 7); spring('bp', -0.12 - 0.5 * a * sin(7 * fallT + 0.5), 7); let see = s.h; const o = knocked ? skier.who : null; if (o && Number.isFinite(o.x) && fallT > 0.35 && hypot(o.x - s.x, o.z - s.z) < 14) see = atan2(o.x - s.x, -(o.z - s.z)); // on the snow you look for the one you ran into
       spring('cam', near(s.cam, see), 3); spring('fov', T.fov, 4);
-      if (fallT > fallMin && speed() < 0.6) standUp();
+      if (alpine && ((rock && fallT > 9) || fallT > 25)) { const [x, z] = safeSnow(s.x, s.z), w = skisOn; place(x, z, across(x, z, s.cam), w ? 'ski' : 'walk', w); safe = 2; return; } // nobody is left lying on a cliff
+      if (fallT > fallMin && speed() < 0.6 && !(rock && fallT < 9)) standUp();
     }
     function standUp() { safe = 2; knocked = false; setMode(skisOn ? 'ski' : 'walk'); s.vx = s.vz = 0; s.w = 0; s.h = across(s.x, s.z, s.h);
       if (!skisOn) for (let i = 0; i < 2; i++) { const sd = i * 2 - 1; s['fx' + i] = s.x + cos(s.h) * sd * 0.13; s['fz' + i] = s.z + sin(s.h) * sd * 0.13; s['fh' + i] = s.h; s['fl' + i] = 0; }
@@ -445,7 +473,17 @@
     }
 
     const segT = world.trails.map((t) => box(t.pts)), WIDE = dense ? 30 : 18, FAR = WIDE + 5; let nextT = -1, nextN = 0, inGlade = false;
-    function findTrail() { // the mapped run you are on. Where many runs cross, the one that goes your way wins and the name changes only when it stays changed
+    // the many runs of a big mountain are looked up in 64 m squares; bowls have an outline
+    const TC = 64, TW = Math.ceil(SX / TC), runsIn = new Map(), bowls = alpine ? world.bowls.map((b) => ({ ...box(b.pts), name: b.name || '' })) : [], bowlAt = (x, z) => { for (const g of bowls) if (x > g.x0 && x < g.x1 && z > g.z0 && z < g.z1 && inPoly(x, z, g.p)) return g.name; return ''; }, near22 = (i) => (world.trails[i].half || 11) + 12;
+    if (alpine) segT.forEach((q, i) => { if (!world.trails[i].name) return; const R = near22(i) + 6; for (let k = 1; k < q.p.length; k++) { const a = q.p[k - 1], b = q.p[k]; for (let j = floor((min(a[1], b[1]) - R) / TC); j <= floor((max(a[1], b[1]) + R) / TC); j++) for (let c = floor((min(a[0], b[0]) - R) / TC); c <= floor((max(a[0], b[0]) + R) / TC); c++) { const id = j * TW + c; let l = runsIn.get(id); if (!l) runsIn.set(id, (l = [])); if (!l.length || l[l.length - 1] !== i) l.push(i); } } });
+    function findRun() {
+      const v = speed(), going = v > 2 && mode === 'ski', here = runsIn.get(floor(s.z / TC) * TW + floor(s.x / TC)) || NONE; let bi = -1, bd = 1e9; if (mode === 'lift' || room) { trailI = -1; skier.stats.trail = ''; return; }
+      for (const i of here) { const d0 = nearest(s.x, s.z, segT[i].p), same = trailI >= 0 && world.trails[i].name === world.trails[trailI].name; if (d0 > near22(i) + (same ? 5 : 0)) continue; const d = d0 + (going ? 9 * (1 - abs(np[3] * s.vx + np[4] * s.vz) / v) : 0) - (same ? 5 : 0); if (d < bd) { bd = d; bi = i; } }
+      if (going && trailI >= 0 && bi !== trailI && nextN < 2) { nextN = nextT === bi ? nextN + 1 : 0; nextT = bi; if (nextN < 2) return; }
+      nextN = 0; trailI = bi; skier.stats.trail = bi < 0 ? bowlAt(s.x, s.z) : world.trails[bi].name;
+      if (runDrop > 30 && v < 3) for (const l of lifts) if (abs(l.lx - s.x) < 45 && abs(l.lz - s.z) < 45) { skier.stats.runs++; runDrop = 0; break; } // a run ends at the foot of any lift
+    }
+    function findTrail() { if (alpine) return findRun(); // the mapped run you are on. Where many runs cross, the one that goes your way wins and the name changes only when it stays changed
       const v = speed(), tidy = dense && v > 2 && mode === 'ski'; let bi = -1, bd = WIDE;
       for (let i = 0; i < segT.length; i++) { const q = segT[i]; if (s.x < q.x0 - FAR || s.x > q.x1 + FAR || s.z < q.z0 - FAR || s.z > q.z1 + FAR) continue;
         let d = nearest(s.x, s.z, q.p); const same = trailI >= 0 && (dense ? world.trails[i].name === world.trails[trailI].name : i === trailI);
@@ -456,34 +494,106 @@
       skier.stats.trail = g ? g.name : bi < 0 ? '' : world.trails[bi].name || '';
     }
 
+    // ---------- the tram: on foot, skis in hand. The hall, the platforms and the cabin are one floor; while the cabin travels you go on walking on the floor it had at the dock, and the picture is carried along
+    // ride (tram): { dock, cabin (aboard: 0|1, else -1), go: null | { pts, i, then }, ... }     ride (tunnel): { s, v, u (speed), k (walking in) }
+    if (tram) tram.plan.env.ground = (x, z, y) => { const u = s.y; s.y = y + 0.1; const d = decks.length ? deckAt(x, z) : -1e9; s.y = u; return max(hAt(x, z), d); };
+    const TP = {}, FL = {}, hw = tram ? NV.TRAM.gauge / 2 : 0, sideOf = (c) => (c ? -1 : 1), mmss = (q) => { q = max(0, Math.ceil(q)); return floor(q / 60) + ':' + String(q % 60).padStart(2, '0'); };
+    function nearRide() { // a tram door or the tunnel mouth close by
+      if (tram && mode !== 'tram') for (const k of ['base', 'top']) for (const w of tram.docks[k].ways) if (hypot(s.x - w.enter.x, s.z - w.enter.z) < T.reach && abs(s.y - tram.docks[k].y) < 2) return { dock: k, way: w, text: 'Board the Aerial Tram' };
+      if (tunnel) { const [a, v] = tunnel.sOf(s.x, s.z); if (a > -13 && a < 1.5 && abs(v) < 7 + a * 0.3 && abs(s.y - tunnel.enter.y) < 4) return { tunnel: true, text: 'Take the tunnel to Mineral Basin' }; }
+      return null; }
+    function endRun() { if (runDrop > 30) skier.stats.runs++; runDrop = 0; }
+    function board(q) { if (!q) return; if (q.tunnel) return intoTunnel(false); const K = tram.docks[q.dock]; endRun(); setMode('tram'); setSkis(false); enterHall(q.dock);
+      const w = q.way.local.slice().reverse(), [a0, v0] = K.toA(s.x, s.z); let i = 0; while (i < w.length - 2 && hypot(a0 - w[i][0], v0 - w[i][1]) > hypot(a0 - w[i + 1][0], v0 - w[i + 1][1])) i++; lead(w.slice(i), 'hall'); }
+    const hallFloor = (x, z) => { const K = tram.docks[ride.dock], [a, v] = K.toA(x, z), y = K.heightAt(a, v); if (y !== null) return y; return abs(a) < 4 && abs(abs(v) - hw) < 3 ? K.y : max(hAt(x, z), decks.length ? deckAt(x, z) : -1e9); };
+    function enterHall(dock) { ride = { dock, cabin: -1, go: null, was: [], out: false }; room = hallFloor; hs = 0; s.edge = 0; }
+    function walkIn() { // strolling through the open door needs no key; skiing into the tunnel neither
+      if (tram && mode === 'walk' && !air) for (const k of ['base', 'top']) { const K = tram.docks[k], dx = s.x - K.cx, dz = s.z - K.cz; if (dx * dx + dz * dz > 1200) continue; const [a, v] = K.toA(s.x, s.z), q = K.inside(a, v, 0.3); if (!q || abs(s.y - K.y) > 0.6 || (q.mouth && K.rects.every((r) => r.mouth || a < r.a0 || a > r.a1 || v < r.v0 || v > r.v1))) continue; endRun(); setMode('tram'); melt.want = false; enterHall(k); return; }
+      if (tunnel && (mode === 'ski' || mode === 'walk') && !air) { const dx = s.x - tunnel.enter.x, dz = s.z - tunnel.enter.z; if (dx * dx + dz * dz < 16) { const [a, v] = tunnel.sOf(s.x, s.z); if (a > -0.9 && a < 1.6 && abs(v) < 1.45 && s.vx * tunnel.plan.dir[0] + s.vz * tunnel.plan.dir[1] > 0.1) intoTunnel(true); } } }
+    // walking by itself along a few points given in the dock's frame
+    const lead = (pts, then) => { ride.go = { pts, i: 0, then, t: 0 }; };
+    function tramLead() { const g = ride.go, K = tram.docks[ride.dock], [a, v] = K.toA(s.x, s.z), q = g.pts[g.i], d = hypot(q[0] - a, q[1] - v); g.t += DT;
+      if (d < (g.i < g.pts.length - 1 ? 0.5 : 0.18) || g.t > 9) { g.t = 0; if (++g.i >= g.pts.length) { ride.go = null; if (g.then === 'out' || g.then === 'skis') ride.out = g.then; return { x: 0, z: 0, fast: false }; } }
+      const p2 = K.at(...g.pts[g.i]), dx = p2[0] - s.x, dz = p2[1] - s.z, l = hypot(dx, dz) || 1, far = l > 1.2 || g.i < g.pts.length - 1; if (idle > 0.4) s.cam += clamp(wrap(atan2(dx, -dz) - s.cam) * 2.6, -1.9, 1.9) * DT * (far ? 1 : 0.2); return { x: (dx / l) * min(1, l * 1.5 + 0.2), z: (dz / l) * min(1, l * 1.5 + 0.2), fast: far && ride.cabin < 0 }; }
+    const inCabin = (a, v, c, m) => abs(a) < FL.halfL + m && abs(v - sideOf(c) * hw) < FL.halfW + m, inDoor = (a, v, c) => abs(a) < 0.85 && v * sideOf(c) > hw && v * sideOf(c) < hw + NV.TRAM.cabinW / 2 + 0.7;
+    function allowed(a, v) { const K = tram.docks[ride.dock]; if (ride.cabin >= 0 && !ride.docked) return inCabin(a, v, ride.cabin, 0); if (K.inside(a, v, 0.3)) return true; for (let c = 0; c < 2; c++) if (ride.here[c] && (inCabin(a, v, c, 0) || (ride.here[c] > 0.5 && inDoor(a, v, c)))) return true; return false; }
+    function tramWalls() { // you stay on the floor: slide along its edge, never over it
+      const K = tram.docks[ride.dock]; if (ride.go || ride.out) { ride.a = undefined; return; }
+      const [a, v] = K.toA(s.x, s.z); if (allowed(a, v)) { ride.a = a; ride.v = v; return; }
+      const [va, vv] = [s.vx * K.out[0] + s.vz * K.out[1], s.vx * tram.plan.r[0] + s.vz * tram.plan.r[1]], a0 = ride.a, v0 = ride.v; let A = a, V = v, ka = va, kv = vv;
+      if (a0 === undefined || !allowed(a0, v0)) { const o = ride.cabin >= 0 ? [clamp(a, -FL.halfL + 0.02, FL.halfL - 0.02), sideOf(ride.cabin) * hw + clamp(v - sideOf(ride.cabin) * hw, -FL.halfW + 0.02, FL.halfW - 0.02)] : nearestFloor(K, a, v), l = hypot(o[0] - a, o[1] - v) || 1, e = min(1, (3 * DT) / l); A = a + (o[0] - a) * e; V = v + (o[1] - v) * e; ka = kv = 0; } // a closing door, or left standing in the way: eased to the nearer side
+      else if (allowed(a, v0)) { V = v0; kv = 0; } else if (allowed(a0, v)) { A = a0; ka = 0; } else { A = a0; V = v0; ka = kv = 0; }
+      const q = K.at(A, V); s.x = q[0]; s.z = q[1]; s.vx = K.out[0] * ka + tram.plan.r[0] * kv; s.vz = K.out[1] * ka + tram.plan.r[1] * kv; ride.a = A; ride.v = V; }
+    function nearestFloor(K, a, v) { let m = 1e9, o = [a, v]; for (const q of K.rects) { const x = clamp(a, q.a0 + 0.32, q.a1 - 0.32), y = clamp(v, q.v0 + 0.32, q.v1 - 0.32), d = hypot(x - a, y - v); if (d < m) { m = d; o = [x, y]; } } return o; }
+    const cabinSpot = (dock, c) => { const K = tram.docks[dock], q = K.at(0, sideOf(c) * hw); return [q[0], K.y, q[1]]; };
+    function shift(dx, dy, dz) { for (const q of [s, p]) { q.x += dx; q.y += dy; q.z += dz; for (const i of ['0', '1']) { q['fx' + i] += dx; q['fz' + i] += dz; } } for (const q of from) { q.x += dx; q.z += dz; } for (const q of last.a) { q[0] += dx; q[1] += dy; q[2] += dz; } }
+    function rideFrame(dt, t) { if (mode !== 'tram') return;
+      const K = tram.docks[ride.dock], [a, v] = K.toA(s.x, s.z), here = ride.here || (ride.here = [0, 0]); tram.floor(0, t, FL);
+      for (let c = 0; c < 2; c++) { const q = tram.pose(c, t, TP), w = ride.was[c] || (ride.was[c] = { state: q.state, dock: q.dock, doors: q.doors, tower: q.tower }), mine = ride.cabin === c; here[c] = 0;
+        if (q.state === 'docked' && w.state !== 'docked') { if (mine) { if (q.dock !== ride.dock) { const o = cabinSpot(ride.dock, c), n = cabinSpot(q.dock, c); shift(n[0] - o[0], n[1] - o[1], n[2] - o[2]); ride.dock = ride.rode = q.dock; ride.a = undefined; } ride.docked = true; } if (mine || q.dock === ride.dock) emit('tramArrive', mine ? 0.8 : 0.5); }
+        if (q.state === 'docked' && q.dock === ride.dock) { here[c] = max(0.01, q.doors); if (mine) ride.docked = true; if ((w.doors < 0.02 && q.doors >= 0.02) || (w.doors >= 0.98 && q.doors < 0.98)) emit('tramDoors', mine ? 0.8 : 0.5); }
+        if (q.state === 'moving' && w.state === 'docked') { if (ride.cabin < 0 && !(ride.go && ride.go.then !== 'in') && w.dock === ride.dock && v * sideOf(c) > 0 && inCabin(a, v, c, 0.3)) ride.cabin = c; if (ride.cabin === c) { ride.docked = false; ride.go = null; } if (ride.cabin === c || (ride.cabin < 0 && w.dock === ride.dock)) emit('tramDepart', ride.cabin === c ? 0.8 : 0.5); }
+        if (mine && q.state === 'moving' && q.tower !== w.tower && q.tower >= 0 && w.state === 'moving') { emit('tramTower', 0.7); s.rum = 1; }
+        w.state = q.state; w.dock = q.dock; w.doors = q.doors; w.tower = q.tower; }
+      if (ride.cabin < 0) for (let c = 0; c < 2; c++) if (here[c] && inCabin(a, v, c, 0.1)) { ride.cabin = c; ride.docked = true; }
+      if (ride.cabin >= 0 && ride.docked && !inCabin(a, v, ride.cabin, 0.25)) ride.cabin = -1;
+      if (ride.go && ride.go.then === 'in' && !(here[ride.go.c] > 0.55) && ride.cabin < 0) { const q = nearestFloor(K, a, v); ride.a = undefined; lead([q], 'hall'); } // the doors closed in front of you
+      if (!ride.go && (ride.out || !K.inside(a, v, -0.1)) && ride.cabin < 0 && !here.some((q, c) => q && (inCabin(a, v, c, 0.3) || inDoor(a, v, c)))) { const on = ride.out === 'skis', mouth = K.rects.some((q) => q.mouth && a > q.a0 - 6 && a < q.a1 + 6 && v > q.v0 - 6 && v < q.v1 + 6); if (mouth || ride.out) { ride = room = null; setMode('walk'); s.y = surfAt(s.x, s.z); p.y = s.y; if (on) { setMode('ski'); s.h = near(s.h, s.cam); p.h = s.h; setSkis(true); } } } }
+    function openCabin() { const h = ride.here || []; for (let c = 0; c < 2; c++) if (h[c] > 0.9) { tram.pose(c, clock, TP); if (TP.left > 17) return c; } return -1; }
+    function tramKey(key) { const K = tram.docks[ride.dock], [a, v] = K.toA(s.x, s.z); if (ride.go) return; const c = ride.cabin;
+      if (key === 'E' && c < 0) { const b = openCabin(); if (b < 0) return; const e = sideOf(b), f = e * (hw + NV.TRAM.cabinW / 2 + 0.75), w = v * e > hw + 2 ? [] : [[-5, clamp(v, -7.4, 7.4)]]; lead([...w, ...(a < -4 || w.length ? [[-5, f]] : []), [0, f], [0, e * (hw + 0.6)], [ride.dock === 'top' ? -1.2 : 1.2, e * (hw - 0.9)]], 'in'); ride.go.c = b; }
+      else if (key === 'F' && (c < 0 || (ride.docked && ride.here[c] > 0.55))) { const e = c < 0 ? 0 : sideOf(c), f = e * (hw + NV.TRAM.cabinW / 2 + 0.75), start = c < 0 ? [] : [[0, e * hw], [0, f], [-5, f]], ways = K.ways.map((w) => w.local), from2 = c < 0 ? [a, v] : [-5, f]; let best = ways[0], m = 1e9; for (const w of ways) { const z = w[w.length - 1], d = hypot(z[0] - from2[0], z[1] - from2[1]); if (d < m) { m = d; best = w; } }
+        let i = best.length - 1; if (ride.dock === 'top') { i = 1; if (c < 0) while (i < best.length - 1 && best[i][0] > a - 0.5) i++; } else i = 1; if (c < 0 && ride.dock === 'base' && a > -4) start.push([-5, v]); lead([...start, ...best.slice(i)], 'skis'); } }
+    function carried(e, at) { // from the floor at the dock to where the cabin is now, tilt and all
+      if (ride.cabin < 0 || ride.docked) return; const q = tram.floor(ride.cabin, clock, FL), c = cabinSpot(ride.dock, ride.cabin), f = tram.plan.f, r = tram.plan.r;
+      const move = (o) => { const dx = o.x - c[0], dy = o.y - c[1], dz = o.z - c[2], a = dx * f[0] + dz * f[1], b = dx * r[0] + dz * r[1]; o.x = q.x + q.F[0] * a + q.R[0] * b + q.U[0] * dy; o.y = q.y + q.F[1] * a + q.R[1] * b + q.U[1] * dy; o.z = q.z + q.F[2] * a + q.R[2] * b + q.U[2] * dy; };
+      move(e); for (const g of skier.feet) move(g); move(at); const sy = sin(e.yaw), cy = -cos(e.yaw); e.pitch = clamp(e.pitch - (q.U[0] * sy + q.U[2] * cy), -1.5, 1.5); e.roll += -q.U[0] * cy + q.U[2] * sy; }
+    // ---------- the tunnel: one way, on the belt, skis on
+    const tunnelFloor = (x, z) => { const [a] = tunnel.sOf(x, z), g = hAt(x, z), k = smooth(-0.6, 0.4, a) * smooth(tunnel.length + 0.6, tunnel.length - 0.4, a), b = tunnel.plan.belt; return k > 0 ? mix(g, tunnel.plan.floor(a) + 0.07 * smooth(b[0] - 1.4, b[0] - 0.4, a) * smooth(b[1] + 1.4, b[1] + 0.4, a), k) : g; };
+    function intoTunnel(moving) { const [a, v] = tunnel.sOf(s.x, s.z), u = s.vx * tunnel.plan.dir[0] + s.vz * tunnel.plan.dir[1]; setMode('tunnel'); setSkis(true); ride = { s: a, v, s0: a, v0: v, u: moving ? clamp(u, 0.8, 4) : 0.4, in: false, out: false }; room = tunnelFloor; hs = 0; s.skate = s.pole = 0; }
+    function tunnelStep() { const R = ride, plan = tunnel.plan, b = plan.belt, on = R.s > b[0] && R.s < b[1], fwd = inp.fwd, want = on ? T.belt + 0.05 + max(0, fwd) * 1.3 : R.s < b[0] ? (R.s < -2 ? 2.4 : 1.5) + max(0, fwd) * 0.8 : 2.1 + max(0, fwd) * 0.8; R.u += (want - R.u) * (1 - exp(-(R.u > want ? 1.6 : 2.2) * DT)); R.s += R.u * DT;
+      const k = smooth(R.s0, max(R.s0 + 1.5, -0.6), R.s), v1 = R.v0 * (1 - k); R.v = v1; const x0 = s.x, z0 = s.z, q = plan.at(R.s, R.v); s.x = q[0]; s.z = q[1]; s.vx = (s.x - x0) / DT; s.vz = (s.z - z0) / DT; if (hypot(s.vx, s.vz) > 6) { s.vx = plan.dir[0] * R.u; s.vz = plan.dir[1] * R.u; } s.y = room(s.x, s.z); s.vy = 0; air = false; airT = 0;
+      const yaw = R.s < -1 && speed() > 0.3 ? atan2(s.vx, -s.vz) : tunnel.enter.yaw; s.h += wrap(yaw - s.h) * (1 - exp(-3.5 * DT)); s.w = 0;
+      if (!R.in && R.s > 0) { R.in = true; emit('tunnelIn', 0.8); } if (!R.out && R.s > tunnel.length - 1) { R.out = true; emit('tunnelOut', 0.8); }
+      const push = fwd > 0.1; if (push) { const w = s.pole; s.pole = (s.pole + DT * 0.8) % 1; if (s.pole < w || w === 0) emit('pole', 0.3); } else if (s.pole > 0) { s.pole += DT * 1.4; if (s.pole >= 1) s.pole = 0; } s.skate = 0;
+      for (const q of ['tuck', 'crouch', 'brake', 'wedge', 'skid', 'carve', 'run', 'amp']) ease(q, 0, 6); ease('edge', 0, 8); s.edgeV = 0; ease('mu', T.muSnow, 5); held = inp.jump;
+      spring('cam', near(s.cam, s.h), 3); spring('eh', T.eyeSki + 0.12, 6); spring('fo', 0.1, 6); spring('so', 0, 6); spring('roll', 0, 6); spring('bp', 0.01, 3); spring('fov', T.fov, 4);
+      if (R.s > tunnel.length + 1.6) { ride = room = null; const g = surf(s.x, s.z); s.vx = plan.dir[0] * R.u; s.vz = plan.dir[1] * R.u; s.y = g.y; s.vy = g.gx * s.vx + g.gz * s.vz; s.h = near(s.h, tunnel.enter.yaw); s.w = 0; stillT = 0; skier.liftInfo = null; mode = 'ski'; safe = 1; melt.want = true; } }
+    function mayHurry() { if (mode === 'tunnel') return ride.s > tunnel.plan.belt[0] && ride.s < tunnel.plan.belt[1] - 5 * T.belt * 1.6; if (ride.go) return false; if (ride.cabin >= 0) { tram.pose(ride.cabin, clock, TP); return TP.state === 'moving' ? TP.left > 14 && TP.t > 62 : TP.left < 45 && TP.left > 7; } const n = tram.next(ride.dock, clock); return n.wait > 14; }
+    function rideWords() { const li = skier.liftInfo || (skier.liftInfo = { name: '', progress: 0, seconds: 0 });
+      if (mode === 'tunnel') { const b = tunnel.plan.belt; li.name = tunnel.name; li.progress = clamp(ride.s / tunnel.length, 0, 1); li.seconds = max(0, b[1] - max(b[0], ride.s)) / tunnel.speed + max(0, tunnel.length - max(b[1], ride.s)) / 2; if (mayHurry()) say('Shift', 'Hold to speed up the ride'); else say(); return; }
+      li.name = tram.name; const c = ride.cabin; if (c >= 0) { tram.pose(c, clock, TP); if (TP.state === 'moving') { li.progress = TP.dir > 0 ? TP.at : 1 - TP.at; li.seconds = TP.left; if (mayHurry()) say('Shift', 'Hold to speed up the ride'); else say(); return; } li.progress = ride.rode === ride.dock ? 1 : 0; li.seconds = TP.left; if (ride.go) say(); else if (ride.here[c] > 0.55 && ride.rode === ride.dock) say('F', 'Step off and put your skis on'); else say(); return; }
+      li.progress = 0; const n = tram.next(ride.dock, clock), b = openCabin(); li.seconds = n.wait; if (ride.go) say(); else if (b >= 0) say('E', 'Walk into the ' + (b ? 'blue' : 'red') + ' tram'); else if (n.wait <= 0) say('Shift', 'Next tram in ' + mmss(n.leaves + tram.motion.ride + 4)); else say('Shift', 'Next tram in ' + mmss(n.wait)); }
+
     // ---------- one frame
     function step(input, dt, t) {
       if (!skier.active) return; input = input || {}; dt = clamp(num(dt), 0, 0.1); t = clock = num(t); if (safe > 0) safe = max(0, safe - dt);
       inp.fwd = clamp(num(input.fwd), -1, 1); inp.right = clamp(num(input.right), -1, 1); inp.jump = !!input.jump; inp.sprint = !!input.sprint;
       const dy = num(input.dyaw), dp = num(input.dpitch); idle = dy || dp ? 0 : idle + dt;
-      if (mode === 'walk') { s.cam += dy; p.cam += dy; } else lookY = clamp(lookY + dy, -2.7, 2.7);
+      if (afoot()) { s.cam += dy; p.cam += dy; } else lookY = clamp(lookY + dy, -2.7, 2.7);
       lookP = clamp(lookP + dp, -1.45 - s.bp, 1.45 - s.bp);
       if ((mode === 'ski' && speed() > 1.5) || (mode === 'lift' && stage === 'unload')) { const q = dt * smooth(1.2, 2, idle), k = exp(-3 * q); lookY -= clamp(lookY * (1 - k), -1.7 * q, 1.7 * q); lookP *= k; }
       // keys
-      if (input.reset) { if (mode === 'fall' && fallT > 0.8 && snowy(s.x, s.z)) standUp(); else { const [x, z] = safeSnow(s.x, s.z); place(x, z, across(x, z, s.cam), 'ski', true); findTrail(); } }
-      if (input.skis && !air) { if (mode === 'walk') { setMode('ski'); s.h = near(s.h, s.cam); p.h = s.h; setSkis(true); stillT = 0; } else if (mode === 'ski' && speed() < 3.5) { setSkis(false); setMode('walk'); } }
-      if (input.use) { if (mode === 'walk' || mode === 'ski') { const l = nearLift(); if (l && !air && speed() < 9) startLift(l); } else if (mode === 'fall' && fallT > 1.6) standUp(); else if (mode === 'lift' && stage === 'ride' && rideD >= L.zone && rideD < L.off) startUnload(dt); }
+      if (input.reset && room) { const d = ride.dock && tram.docks[ride.dock], e = d ? d.ways[0].enter : tunnel.enter, [x, z] = safeSnow(e.x, e.z); place(x, z, across(x, z, s.cam), 'ski', true); findTrail(); }
+      else if (input.reset) { if (mode === 'fall' && fallT > 0.8 && snowy(s.x, s.z)) standUp(); else { const [x, z] = safeSnow(s.x, s.z); place(x, z, across(x, z, s.cam), 'ski', true); findTrail(); } }
+      if (input.skis && !air) { if (mode === 'walk') { setMode('ski'); s.h = near(s.h, s.cam); p.h = s.h; setSkis(true); stillT = 0; } else if (mode === 'ski' && speed() < 3.5) { setSkis(false); setMode('walk'); } else if (mode === 'tram') tramKey('F'); }
+      if (input.use) { if (mode === 'walk' || mode === 'ski') { const l = nearLift(); if (l && !air && speed() < 9) startLift(l); else if (alpine && !l && !air && speed() < 9) board(nearRide()); } else if (mode === 'tram') tramKey('E'); else if (mode === 'fall' && fallT > 1.6) standUp(); else if (mode === 'lift' && stage === 'ride' && rideD >= L.zone && rideD < L.off) startUnload(dt); }
 
       acc += dt; let n = 0;
-      if (mode === 'lift') liftFrame(dt, t);
+      if (mode === 'lift') liftFrame(dt, t); else if (room) rideFrame(dt, t); else if (alpine) walkIn();
       while (acc >= DT - 1e-9 && n++ < 14) { acc -= DT; time += DT; sync();
-        if (mode === 'walk') walkStep(); else if (mode === 'ski') skiStep(); else if (mode === 'fall') fallStep(); else liftStep();
+        if (afoot()) walkStep(); else if (mode === 'tunnel') tunnelStep(); else if (mode === 'ski') skiStep(); else if (mode === 'fall') fallStep(); else liftStep();
         if (mode !== 'fall') { if (s.fall > 0) ease('fall', 0, 5); if (s.fall < 1e-4) s.fall = 0; }
-        if (mode !== 'lift') { ease('sit', 0, 7); ease('bar', 0, 7); } pendulums(); }
+        if (mode !== 'lift') { ease('sit', 0, 7); ease('bar', 0, 7); } pendulums(); if (alpine) powder(); }
       acc = max(0, acc); trailT -= dt; if (trailT <= 0) { trailT = 0.2; findTrail(); }
 
-      const fast = mode === 'lift' && stage === 'ride' && !!input.hurry && rideD > L.load + 5 && L.off - rideD > L.calm && (!L.slow || L.m.speedAt(rideD) > L.v * 0.9); skier.timeScale += ((fast ? L.quick : 1) - skier.timeScale) * (1 - exp(-dt * (fast ? (L.quick > 5 ? 1.5 : 2.2) : 3.4))); if (abs(skier.timeScale - 1) < 0.004 && !fast) skier.timeScale = 1;
+      const quick = room ? !!input.hurry && mayHurry() : false, fast = quick || (mode === 'lift' && stage === 'ride' && !!input.hurry && rideD > L.load + 5 && L.off - rideD > L.calm && (!L.slow || L.m.speedAt(rideD) > L.v * 0.9)), QK = quick ? (mode === 'tram' ? 8 : 5) : fast ? L.quick : 1; skier.timeScale += (QK - skier.timeScale) * (1 - exp(-dt * (fast ? (QK > 5 ? 1.5 : 2.2) : 3.4))); if (abs(skier.timeScale - 1) < 0.004 && !fast) skier.timeScale = 1;
       output(clamp(acc / DT, 0, 1), dt);
     }
 
     // ---------- everything other modules read
     const fs = { y: 0, pitch: 0, roll: 0 };
-    function footSnow(x, z, yaw, half) { const fx = sin(yaw), fz = -cos(yaw), a = hAt(x + fx * half, z + fz * half), b = hAt(x - fx * half, z - fz * half), c = hAt(x, z),  rx = cos(yaw) * 0.25, rz = sin(yaw) * 0.25; fs.pitch = atan((a - b) / (2 * half)); fs.roll = atan((hAt(x - rx, z - rz) - hAt(x + rx, z + rz)) / 0.5); fs.y = max(c, (a + b) / 2) + 0.01; if (belts.length) fs.y += beltAt(x, z) * 0.24; return fs; }
+    function footSnow(x, z, yaw, half) { const fx = sin(yaw), fz = -cos(yaw), a = under(x + fx * half, z + fz * half), b = under(x - fx * half, z - fz * half), c = under(x, z),  rx = cos(yaw) * 0.25, rz = sin(yaw) * 0.25; fs.pitch = atan((a - b) / (2 * half)); fs.roll = atan((under(x - rx, z - rz) - under(x + rx, z + rz)) / 0.5); fs.y = max(c, (a + b) / 2) + 0.01; if (belts.length) fs.y += beltAt(x, z) * 0.24; if (sink > 0) fs.y -= sink; return fs; }
     let fresh = true; const zero = () => [[0, 0, 0, 0, 0, 0], [0, 0, 0, 0, 0, 0], [0, 0, 0, 0, 0, 0]], last = { a: zero(), v: zero() }, FK = ['x', 'y', 'z', 'yaw', 'pitch', 'roll'];
     const say = (key, text) => { const q = skier.prompt; if (!key) skier.prompt = null; else if (!q || q.key !== key || q.text !== text) skier.prompt = { key, text }; };
     function output(k, dt) {
@@ -495,7 +605,7 @@
       // feet
       const hx = sin(o.h), hz = -cos(o.h), rx = cos(o.h), rz = sin(o.h);
       for (let i = 0; i < 2; i++) { const q = skier.feet[i], sd = i * 2 - 1;
-        if (mode === 'walk') { q.x = o['fx' + i]; q.z = o['fz' + i]; q.yaw = o['fh' + i] + sd * 0.12; footSnow(q.x, q.z, q.yaw, 0.14); const up = o['fl' + i]; q.y = fs.y + up + (air ? max(0, o.y - surf(o.x, o.z).y) : 0); q.pitch = fs.pitch * (1 - min(1, up * 8)) - up * 1.6; q.roll = fs.roll * 0.7 * (1 - min(1, up * 8)); q.down = up < 0.012 && !air; }
+        if (afoot()) { q.x = o['fx' + i]; q.z = o['fz' + i]; q.yaw = o['fh' + i] + sd * 0.12; footSnow(q.x, q.z, q.yaw, 0.14); const up = o['fl' + i]; q.y = fs.y + up + (air ? max(0, o.y - surf(o.x, o.z).y) : 0); q.pitch = fs.pitch * (1 - min(1, up * 8)) - up * 1.6; q.roll = fs.roll * 0.7 * (1 - min(1, up * 8)); q.down = up < 0.012 && !air; }
         else {
           const wide = 0.13 + 0.05 * o.carve + 0.05 * o.brake + 0.16 * o.wedge + 0.03 * o.tuck, inner = sd * o.edge > 0 ? 1 : -1; let side = sd * wide - o.so * 0.35, fore = 0.09 * abs(o.edge) * inner, up = 0, yaw = o.h - sd * 0.24 * o.wedge, roll = o.edge * 0.62 * (0.4 + 0.6 * smooth(1, 7, v)) - sd * 0.1 * o.wedge, pitch = 0;
           if (o.skate > 0) { const c = (o.skate + i * 0.5) % 1, sw = sin(PI * clamp((c - 0.5) * 2, 0, 1)), kick2 = sin(PI * clamp(c * 2, 0, 1)); yaw += sd * (0.16 + 0.2 * kick2); side += sd * 0.2 * kick2; fore += 0.16 * sw - 0.12 * kick2; up = 0.07 * sw; roll -= sd * 0.2 * kick2; }
@@ -516,26 +626,27 @@
       e.yaw = o.cam + lookY; e.pitch = clamp(o.bp + lookP + o.sway * 0.55 + o.knee * 0.12, -1.5, 1.5); e.roll = o.roll + sin(ph) * 0.004 * bob; e.fov = o.fov;
       // melt away what is left of the last mode
       const now = [e, ...skier.feet], was = last.a, vel = last.v, off = [melt.eye, ...melt.feet];
-      if (melt.want) { for (let i = 0; i < 3; i++) for (let j = 0; j < 6; j++) { const d = was[i][j] + vel[i][j] * dt - now[i][FK[j]]; off[i][j] = clamp(j > 2 ? wrap(d) : d, -1.6, 1.6); } melt.t = 0; melt.want = false; if (mode === 'walk' || !skisOn) melt.eye[3] = 0; }
+      if (melt.want) { for (let i = 0; i < 3; i++) for (let j = 0; j < 6; j++) { const d = was[i][j] + vel[i][j] * dt - now[i][FK[j]]; off[i][j] = clamp(j > 2 ? wrap(d) : d, -1.6, 1.6); } melt.t = 0; melt.want = false; if (afoot() || !skisOn) melt.eye[3] = 0; }
       if (melt.t < 1) { melt.t = min(1, melt.t + dt / 0.45); const f = 1 - smooth(0, 1, melt.t); for (let i = 0; i < 3; i++) for (let j = 0; j < 6; j++) now[i][FK[j]] += off[i][j] * f; }
-      if (mode !== 'lift' && push(e.x, e.z, 0.24)) { e.x = hit.x; e.z = hit.z; } // the head stays out of trunks and walls
-      const floorY = hAt(e.x, e.z) + 0.38; if (e.y < floorY) e.y = floorY;
+      if (mode !== 'lift' && !room && push(e.x, e.z, 0.24)) { e.x = hit.x; e.z = hit.z; } // the head stays out of trunks and walls
+      if (sink > 0) e.y -= sink * 0.6;
+      const floorY = under(e.x, e.z) + 0.38; if (e.y < floorY) e.y = floorY;
       for (const q of skier.feet) { // nothing under the snow
-        if (skisOn) { const fx = sin(q.yaw) * 0.8, fz = -cos(q.yaw) * 0.8, tp = sin(q.pitch) * 0.8; const need = max(hAt(q.x, q.z), hAt(q.x + fx, q.z + fz) - tp - 0.05, hAt(q.x - fx, q.z - fz) + tp - 0.05); if (q.y < need) q.y = need; } else q.y = max(q.y, hAt(q.x, q.z)); }
+        if (skisOn) { const fx = sin(q.yaw) * 0.8, fz = -cos(q.yaw) * 0.8, tp = sin(q.pitch) * 0.8; const need = max(under(q.x, q.z), under(q.x + fx, q.z + fz) - tp - 0.05, under(q.x - fx, q.z - fz) + tp - 0.05) - sink; if (q.y < need) q.y = need; } else q.y = max(q.y, under(q.x, q.z)); }
       for (let i = 0; i < 3; i++) for (let j = 0; j < 6; j++) { const q = now[i][FK[j]]; if (dt > 1e-4) vel[i][j] = fresh ? 0 : clamp((q - was[i][j]) / dt, -30, 30); was[i][j] = q; }
-      fresh = false;
+      fresh = false; if (mode === 'tram') carried(e, at);
       // pose
       ps.skisOn = skisOn; ps.speed = v3; ps.heading = o.h; ps.edge = clamp(o.edge, -1, 1); ps.carve = o.carve; ps.skid = o.skid; ps.brake = o.brake; ps.wedge = o.wedge; ps.tuck = o.tuck; ps.crouch = clamp(o.crouch - min(0, o.knee) * 1.5, 0, 1); ps.air = air; ps.airTime = airT; ps.pole = o.pole; ps.skate = o.skate; ps.walk = o.walk; ps.run = o.run; ps.bar = o.bar; ps.sit = o.sit; ps.fall = o.fall; ps.lean = o.roll; ps.bump = o.bump + o.knee;
       // spray leaves the ski that is sliding, on the side it slides toward
       const vr = o.vx * rx + o.vz * rz, sp = skier.spray, side = abs(vr) > 0.2 ? sign(vr) : abs(o.edge) > 0.1 ? -sign(o.edge) : 0, onSnow = mode === 'ski' && !air && skisOn && surfaceFriction(o.x, o.z) < 0.2;
-      sp.amount = onSnow || (mode === 'fall' && v > 1) ? clamp(o.skid * smooth(1.5, 9, v) * 1.25 + o.carve * smooth(6, 16, v) * 0.35 + o.wedge * smooth(1, 5, v) * 0.25, 0, 1) : 0; sp.side = side;
+      sp.amount = onSnow || (mode === 'fall' && v > 1) ? clamp(o.skid * smooth(1.5, 9, v) * 1.25 + o.carve * smooth(6, 16, v) * 0.35 + o.wedge * smooth(1, 5, v) * 0.25, 0, 1) : 0; sp.side = side; if (pow > 0 && onSnow) sp.amount = min(1, sp.amount * (1 + 0.9 * pow) + pow * (0.05 + 0.3 * smooth(0.45, 0.9, hypot(srfOf(o.x, o.z).gx, srf.gz))) * smooth(2.5, 13, v)); // loose snow streams off the skis, more on the steeps
       const ff = skier.feet[side > 0 ? 1 : 0]; sp.x = ff.x + hx * 0.2 + rx * side * 0.05; sp.y = ff.y + 0.04; sp.z = ff.z + hz * 0.2 + rz * side * 0.05; const out = 1.2 + 2.4 * o.skid; sp.vx = o.vx * 0.55 + rx * side * out; sp.vy = 0.8 + 2.2 * sp.amount; sp.vz = o.vz * 0.55 + rz * side * out;
       st.speed = v3; skier.mode = mode;
       // words
-      if (mode === 'lift') { const pr = stage === 'ride' ? clamp((rideD - L.load) / (L.off - L.load), 0, 1) : stage === 'unload' ? 1 : 0; const li = skier.liftInfo || (skier.liftInfo = { name: '', progress: 0, seconds: 0 }); li.name = L.name; li.progress = pr; li.seconds = stage === 'unload' ? 0 : max(0, rideD >= L.off ? 0 : L.m.timeTo(stage === 'ride' ? rideD : L.load, L.off)) + (booked && stage === 'wait' ? min(99, L.m.timeTo(L.m.slotAt(slot, clock), L.load)) : 0);
+      if (room) rideWords(); else if (mode === 'lift') { const pr = stage === 'ride' ? clamp((rideD - L.load) / (L.off - L.load), 0, 1) : stage === 'unload' ? 1 : 0; const li = skier.liftInfo || (skier.liftInfo = { name: '', progress: 0, seconds: 0 }); li.name = L.name; li.progress = pr; li.seconds = stage === 'unload' ? 0 : max(0, rideD >= L.off ? 0 : L.m.timeTo(stage === 'ride' ? rideD : L.load, L.off)) + (booked && stage === 'wait' ? min(99, L.m.timeTo(L.m.slotAt(slot, clock), L.load)) : 0);
         if (stage === 'ride' && rideD >= L.zone && rideD < L.off) say('E', 'Stand up and unload'); else if (stage === 'ride' && rideD > L.load + 5 && L.off - rideD > L.calm) say('Shift', 'Hold to speed up the ride'); else say(); }
       else { skier.liftInfo = null; if (mode === 'fall') { if (fallT > 1.8) say('R', 'Get back up'); else say(); }
-        else { const l = v < 9 && nearLift(); if (l) say('E', 'Ride ' + (/^The /.test(l.name) ? l.name.replace('The ', 'the ') : 'the ' + l.name)); else if (mode === 'walk') { if (snowy(s.x, s.z)) say('F', 'Step into your skis'); else say(); } else if (stillT > 2.5) say('F', 'Take your skis off'); else say(); } }
+        else { const l = v < 9 && nearLift(), q = alpine && !l && v < 9 ? nearRide() : null; if (q) say('E', q.text); else if (stuckT > 5) say('R', 'Back to open snow'); else if (l) say('E', 'Ride ' + (/^The /.test(l.name) ? l.name.replace('The ', 'the ') : 'the ' + l.name)); else if (mode === 'walk') { if (snowy(s.x, s.z)) say('F', 'Step into your skis'); else say(); } else if (stillT > 2.5) say('F', 'Take your skis off'); else say(); } }
     }
     return skier;
   };

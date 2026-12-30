@@ -211,7 +211,7 @@
       if (last && hypot(E[0] - last[0], E[1] - last[1], E[2] - last[2]) > 4) reset();
       if (last && dt > 0) { const v = (E[1] - last[1]) / dt; jolt = lerp(jolt, clamp((v - vy) * 0.018, -0.07, 0.07), 1 - exp(-dt * 9)); vy = v; } last = E;
       // weights of the big poses, eased so that every change of mode blends
-      const W = go(S.mode, [mode === 'walk' && !p.skisOn ? 1 : 0, sat(p.sit), mode === 'fall' ? max(0.6, sat(p.fall)) : sat(p.fall), sat(p.tuck), p.air ? min(1, 0.4 + (p.airTime || 0) * 3) : 0], 11, 1, dt).map(sat), [wWalk, wSit, wFall, wT0, wAir] = W, wTuck = 1 - Math.pow(1 - wT0, 1.6); // hard turns ease the tuck to about 0.7: the hands stay nearly together
+      const W = go(S.mode, [(mode === 'walk' || mode === 'tram') && !p.skisOn ? 1 : 0, sat(p.sit), mode === 'fall' ? max(0.6, sat(p.fall)) : sat(p.fall), sat(p.tuck), p.air ? min(1, 0.4 + (p.airTime || 0) * 3) : 0], 11, 1, dt).map(sat), [wWalk, wSit, wFall, wT0, wAir] = W, wTuck = 1 - Math.pow(1 - wT0, 1.6); // hard turns ease the tuck to about 0.7: the hands stay nearly together
       const onSnow = (1 - wWalk) * (1 - wSit), brake = max(sat(p.brake), sat(p.skid) * 0.5) * onSnow, wedge = sat(p.wedge) * onSnow, crouch = sat(p.crouch), edge = clamp(p.edge || 0, -1, 1) * onSnow * (1 - wAir * 0.7), speed = p.speed || 0;
 
       // body axes: arms follow the view a little late, the trunk belongs to the direction of travel
@@ -253,7 +253,7 @@
         const dU = sub(hU, h); // where the hand would be without the tuck: the start pose is aimed from there
         if (wPole > 0.01) { h = mix3(h, cyc(PUSH, tp), sat(wPole)); d = mix3(d, cyc(PUSHD, tp), sat(wPole)); }
         if (wAir) { h = mix3(h, [0.43, -0.13 + 0.02 * sin(T * 5 + i * 2), 0.44], wAir * (1 - wTuck * 0.75)); d = mix3(d, [0.42, -0.66, -0.62], wAir); }
-        if (wWalk > 0.001) { const sw = sin(walkPh + (i ? PI : 0)); let hw, dw; if (i) { hw = [0.225, -0.275 + 0.012 * cos(walkPh * 2), 0.40]; dw = [0, -0.9, -0.4]; } else { hw = [0.29 - 0.03 * sw, -0.475 + 0.075 * max(0, sw) + run * 0.12, 0.17 + (0.17 + 0.08 * run) * sw]; dw = [0.10, -0.86, -0.48 + 0.18 * sw]; } h = mix3(h, hw, wWalk); d = mix3(d, dw, wWalk); }
+        if (wWalk > 0.001) { const sw = sin(walkPh + (i ? PI : 0)); let hw, dw; if (i) { hw = [0.225, -0.275 + 0.012 * cos(walkPh * 2), 0.40]; if (mode === 'tram') hw = [0.50, -0.50, 0.14]; dw = [0, -0.9, -0.4]; } else { hw = [0.29 - 0.03 * sw, -0.475 + 0.075 * max(0, sw) + run * 0.12, 0.17 + (0.17 + 0.08 * run) * sw]; dw = [0.10, -0.86, -0.48 + 0.18 * sw]; } h = mix3(h, hw, wWalk); d = mix3(d, dw, wWalk); }
         if (wSit > 0.001) { const b = sat(p.bar), hb = [0.17, lerp(-0.50, -0.415, smooth(0.35, 1, b)), lerp(0.31, 0.395, smooth(0.35, 1, b))]; const up = smooth(0.02, 0.35, b) * smooth(1, 0.65, b); hb[1] += 0.40 * up; hb[2] += 0.06 * up; hb[0] += 0.10 * up; h = mix3(h, hb, wSit); d = mix3(d, [1, -0.05, 0], wSit); }
         if (wFall > 0.001) { const q = T * 7 + i * 2.6; h = mix3(h, [0.44 + 0.08 * sin(q * 0.7), -0.08 + 0.20 * sin(q), 0.38 + 0.12 * cos(q * 1.1)], wFall); d = mix3(d, [0.6 + 0.3 * sin(q * 0.8), -0.5 + 0.5 * cos(q), -0.5], wFall); }
         h = [h[0], h[1] - jolt * (1 - wSit) * (1 - 0.45 * wTuck) + 0.0016 * min(speed, 20) * 0.12 * sin(T * 31 + i * 1.7), h[2]];
@@ -261,6 +261,7 @@
         const g = at(frame, E, hs[0] * s, hs[1], hs[2]); let pd = unit(dirOf(frame, [ds[0] * s, ds[1], ds[2]]));
         const sh = at(B, neck, s * 0.172, -0.075, -0.004); shs.push(sh); grips.push({ g, pd, sh, s, kT: kT0, gU: wTuck ? add(g, dirOf(frame, [dU[0] * s, dU[1], dU[2]])) : g });
       }
+      const wTram = go(S.tram || (S.tram = spring(1)), [mode === 'tram' ? 1 : 0], 7, 1, dt)[0]; // in the tram the skis stand upright beside you
       const lap = smooth(0.25, 0.95, wSit), sitPoles = lap > 0.5, walkPoles = wWalk > 0.5 && !sitPoles;
       grips.forEach((q, i) => {
         let { g, pd, sh, s, kT } = q;
@@ -286,7 +287,8 @@
         if (walkPoles && !i) { const y = zf; put('pole', 'pole0', xf, y, pd, g); put('strap', 'strap0', xf, y, pd, g); const p2 = unit(add(pd, xf, 0.05)); for (const m of ['pole', 'strap']) put(m, m + 1, xf.map((v) => -v), y, p2, add(add(g, xf, 0.012), pd, -0.03)); }
       });
       if (carrying && !p.skisOn) { // pair of skis on the right shoulder, bases together, tips ahead
-        const hand = grips[1].g, z = unit(add(at(A, [0, 0, 0], -0.03, -0.30, 1), [0, 0, 0])), x = ortho(z, A.R), c = add(add(hand, z, -0.60), x, 0.004);
+        const hand = grips[1].g; let z = unit(add(at(A, [0, 0, 0], -0.03, -0.30, 1), [0, 0, 0])), x = ortho(z, A.R), c = add(add(hand, z, -0.60), x, 0.004);
+        if (wTram > 0.001) { const w = sat(wTram), z2 = unit(mix3(z, unit(at(B, [0, 0, 0], 0.05, 1, 0.10)), w)); x = ortho(z2, B.R); c = add(add(hand, z2, lerp(-0.60, -0.28, w)), x, 0.004 + 0.03 * w); z = z2; }
         for (let i = 0; i < 2; i++) { const n = x.map((v) => v * (i ? 1 : -1)), side = cross(n, z); for (const m of ['ski', 'binding']) put(m, 'c' + m + i, side, n, z, add(c, n, 0.001)); } }
       return draws;
     }

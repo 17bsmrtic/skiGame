@@ -1,7 +1,8 @@
 // Tree meshes (unit height) and foliage texture, shared by both mountains.
 //
 // KINDS   0-2 white pine | 3-5 bare hardwood | 6-8 red spruce / balsam fir with snow on the boughs | 9-10 the same, plastered white
-//         by rime (summits) | 11 paper birch, single stem | 12 paper birch, clump of three. count = 13; 0-5 are the original Nashoba
+//         by rime (summits) | 11 paper birch, single stem | 12 paper birch, clump of three. Utah: 13-14 quaking aspen | 15-17 subalpine fir, a narrow
+//         spire under pillows of snow | 18-20 Engelmann spruce, broader | 21-22 krummholz and limber pine, low and wide. count = 23; 0-5 are the original Nashoba
 //         meshes, so a map without spruce and birch should build only NK = 6 kinds and call leafCanvas(6): it is then pixel-identical to before.
 // kindOf(type, rnd 0..1, plaster 0..1 = 0)  type as in engine.trees; plaster = share of spruces that are kinds 9-10 (raise it with elevation)
 // conifer(kind)  true for 0-2 and 6-10
@@ -48,7 +49,9 @@
         }
       }
       for (let i = 0; i < 3; i++) { const a = (i / 3) * Math.PI + R(), c = Math.cos(a) * 0.03, s = Math.sin(a) * 0.03, p = at(0.9), n = [s * 12, 0.7, c * 12], q = [vert([p[0] - c, 0.9, p[2] - s], n, 0, 0, 1, 1), vert([p[0] + c, 0.9, p[2] + s], n, 1, 0, 1, 1), vert([p[0] - c, 1.0, p[2] - s], n, 0, 1, 1, 1), vert([p[0] + c, 1.0, p[2] + s], n, 1, 1, 1, 1)]; idx.push(q[0], q[1], q[2], q[1], q[3], q[2]); }
-    } else if (kind > 10) birch(kind - 11, R, tube, vert, idx);
+    } else if (kind > 14) spruce(kind - 10, R, tube, vert, idx);
+    else if (kind > 12) birch(0, R, tube, vert, idx, kind - 12);
+    else if (kind > 10) birch(kind - 11, R, tube, vert, idx);
     else if (kind > 5) spruce(kind - 6, R, tube, vert, idx);
     else { // bare hardwood
       const card = (p, d, len, wd) => { const r = R() * TAU, a = norm(cross(d, [Math.cos(r), 0.3, Math.sin(r)])), n = norm([p[0] * 2 + d[0], 0.5, p[2] * 2 + d[2]]), P = (s, t) => vert([0, 1, 2].map((k) => p[k] + d[k] * len * t + a[k] * wd * s), n, s * 0.5 + 0.5, t, 2, lerp(0.75, 1, t)), q = [P(-1, 0), P(1, 0), P(-1, 1), P(1, 1)]; idx.push(q[0], q[1], q[2], q[1], q[3], q[2]); };
@@ -67,7 +70,8 @@
   }
   // red spruce / balsam fir: a narrow spire of overlapping boughs, bent down under snow, round a dark core that hides the gaps
   function spruce(i, R, tube, vert, idx) {
-    const [low, wide, boughs, taper, load] = [[0.05, 0.150, 79, 0.86, 0.34], [0.10, 0.132, 78, 0.78, 0.5], [0.17, 0.138, 76, 0.92, 0.2], [0.03, 0.142, 79, 0.80, 0.86], [0.06, 0.122, 78, 0.72, 1]][i];
+    const [low, wide, boughs, taper, load] = [[0.05, 0.150, 79, 0.86, 0.34], [0.10, 0.132, 78, 0.78, 0.5], [0.17, 0.138, 76, 0.92, 0.2], [0.03, 0.142, 79, 0.80, 0.86], [0.06, 0.122, 78, 0.72, 1],
+      [0.015, 0.118, 84, 0.76, 0.10], [0.04, 0.104, 80, 0.70, 0.20], [0.01, 0.132, 84, 0.84, 0.32], [0.02, 0.162, 82, 0.90, 0.06], [0.06, 0.148, 80, 0.84, 0.16], [0.015, 0.176, 84, 0.96, 0.30], [0.0, 0.31, 66, 0.52, 0.20], [0.02, 0.26, 58, 0.45, 0.12]][i];
     const lx = (R() - 0.5) * 0.03, lz = (R() - 0.5) * 0.03, at = (y) => [lx * y * y, y, lz * y * y], reach = (t) => wide * Math.pow(1 - t, taper) * (0.80 + 0.20 * Math.min(1, t * 6)) + 0.010, M = 4 + 0.9 * load;
     tube([0, -0.03, 0], at(low + 0.12), 0.0125, 0.010, 5, 0.4, 0.4);
     const S = 6, a0 = R() * TAU, y0 = low + 0.015, tip = vert(at(0.93), [0, 1, 0], 0.1, 0.92, 4 + (load > 0.8 ? 0.66 : 0), 0.5), rim = [];
@@ -84,7 +88,7 @@
     for (let k = 0; k < 2; k++) { const a = a0 + (k * Math.PI) / 2, w = 0.0085, c = Math.cos(a) * w, s = Math.sin(a) * w, p = at(0.96), n = norm([-s * 40, 0.4, c * 40]), q = [[-1, 0.92], [1, 0.92], [-0.12, 1], [0.12, 1]].map(([e, y]) => vert([p[0] + e * c, y, p[2] + e * s], n, 0.5 + e * 0.3, y > 0.99 ? 0.95 : 0.5, 4 + 0.45 * load, 1)); idx.push(q[0], q[1], q[2], q[1], q[3], q[2]); }
   }
   // paper birch: slim white stems, steep thin branches turning red-brown, fine twigs that nod at the ends
-  function birch(i, R, tube, vert, idx) {
+  function birch(i, R, tube, vert, idx, asp = 0) { // asp 1, 2: quaking aspen, bare below, a short rounded crown
     const card = (p, d, len, wd) => { const r = R() * TAU, a = norm(cross(d, [Math.cos(r), 0.3, Math.sin(r)])), n = norm([p[0] * 2 + d[0], 0.5, p[2] * 2 + d[2]]), P = (s, t) => vert([0, 1, 2].map((k) => p[k] + d[k] * len * t + a[k] * wd * s), n, s * 0.5 + 0.5, t, 5, lerp(0.75, 1, t)), q = [P(-1, 0), P(1, 0), P(-1, 1), P(1, 1)]; idx.push(q[0], q[1], q[2], q[1], q[3], q[2]); };
     const stems = i ? 3 : 1, a0 = R() * TAU;
     for (let s = 0; s < stems; s++) {
@@ -95,7 +99,7 @@
       const top = at(0.95), up = norm([w1, 1, w2]); card(top, up, H - top[1], 0.065 * H); card(at(0.86), norm([w2, 1, -w1]), 0.2 * H, 0.075 * H);
       const nb = i ? 5 : 14, b1 = R() * TAU;
       for (let b = 0; b < nb; b++) {
-        const f = lerp(i ? 0.46 : 0.36, 0.86, (b + R() * 0.5) / nb), p = at(f), a = b1 + b * 2.4 + (R() - 0.5) * 0.5, d = norm([Math.cos(a), lerp(1.15, 1.9, f) + R() * 0.4, Math.sin(a)]), L = lerp(0.24, 0.10, f) * (0.8 + R() * 0.45) * H, q = p.map((c, h) => c + d[h] * L), nod = norm([d[0] * 1.2, d[1] * 0.62, d[2] * 1.2]);
+        const f = lerp(asp ? 0.40 + 0.08 * asp : i ? 0.46 : 0.36, 0.86, (b + R() * 0.5) / nb), p = at(f), a = b1 + b * 2.4 + (R() - 0.5) * 0.5, d = norm([Math.cos(a), lerp(1.15, 1.9, f) + R() * 0.4, Math.sin(a)]), L = lerp(0.24, 0.10, f) * (0.8 + R() * 0.45) * H, q = p.map((c, h) => c + d[h] * L), nod = norm([d[0] * 1.2, d[1] * 0.62, d[2] * 1.2]);
         tube(p, q, rad(f) * 0.42, 0.0016, 3, 0.8, 0.95, 3.35, 3.9); card(q, nod, (0.13 + R() * 0.04) * H, 0.066 * H);
         card(p.map((c, h) => c + d[h] * L * 0.55), norm([d[0] + (R() - 0.5) * 1.1, d[1] * 0.75, d[2] + (R() - 0.5) * 1.1]), 0.145 * H, 0.066 * H); if (b % 2 === 0) card(q, norm([d[0] + (R() - 0.5), d[1] * 0.9, d[2] + (R() - 0.5)]), 0.12 * H, 0.055 * H);
       }
@@ -135,6 +139,14 @@
     return cv;
   }
 
+  // aspen: smooth cream-green bark, black eyes where branches fell, thin black scars, dark cracked foot
+  const ASPEN = `
+ #ifdef ALPINE
+ if(uv.z>2.95&&uv.z<3.95){float y=uv.y+rnd*3.7,yg=clamp((uv.z-3.)/.9,0.,1.);vec4 a=texture(uNoise,vec2(uv.x*.5+rnd,y*2.9)),b=texture(uNoise,vec2(uv.x*.8-rnd,y*9.));
+  vec3 c=mix(vec3(.43,.435,.34),vec3(.66,.65,.56),smoothstep(.3,.7,a.g));float eye=smoothstep(.66,.72,a.r)+.7*smoothstep(.66,.72,b.r);
+  c=mix(c,vec3(.035,.032,.03),min(eye,1.)*(1.-yg)*.85);c=mix(c,vec3(.09,.08,.07),(1.-smoothstep(0.,.14,uv.y+(b.g-.5)*.12))*.8);c=mix(c,vec3(.24,.215,.18),smoothstep(.1,.75,yg));
+  return vec4(mix(c,vec3(.8,.83,.87),smoothstep(.45,.8,n.y)*.7),1.);}
+ #endif`;
   const glsl = {};
   glsl.uv = `uniform sampler2D uLeaf;
 float treeCard(float m){return m>.5&&(m<2.95||m>3.95)?1.:0.;} // alpha-tested card
@@ -146,7 +158,7 @@ float treeCut(vec4 uv){return treeCard(uv.z)<.5?1.:texture(uLeaf,leafUv(uv)).r-(
   glsl.conifer = 'float treeConifer(float k){return k<2.5||(k>5.5&&k<10.5)?1.:0.;}\n';
   glsl.alb = glsl.uv + `vec4 treeAlb(vec4 uv,vec3 n,float front,float rnd,vec3 lp){ // rgb, alpha
  if(uv.z<.5){vec4 t=texture(uNoise,vec2(uv.x*.5,uv.y*2.5));vec3 c=mix(vec3(.105,.088,.074),vec3(.225,.203,.18),t.r*.7+t.g*.3);
-  c=mix(c,vec3(.8,.83,.87),smoothstep(.45,.8,n.y)*.8);return vec4(c,1.);}
+  c=mix(c,vec3(.8,.83,.87),smoothstep(.45,.8,n.y)*.8);return vec4(c,1.);}` + ASPEN + `
  if(uv.z>2.95&&uv.z<3.95){float w=abs(uv.x-.5),y=uv.y+rnd*3.7,yg=clamp((uv.z-3.)/.9,0.,1.); // paper birch: peeling white bark, short dark bars, black scars, rough foot
   vec4 a=texture(uNoise,vec2(w*.5+rnd,y*3.7)),b=texture(uNoise,vec2(w*.45-rnd,y*13.));
   vec3 c=mix(vec3(.50,.465,.42),vec3(.70,.685,.65),smoothstep(.3,.65,a.g));c=mix(c,vec3(.56,.42,.33),smoothstep(.58,.74,a.b)*.4);
@@ -155,11 +167,17 @@ float treeCut(vec4 uv){return treeCard(uv.z)<.5?1.:texture(uLeaf,leafUv(uv)).r-(
   c=mix(c,vec3(.17,.095,.075),smoothstep(.1,.75,yg));return vec4(mix(c,vec3(.8,.83,.87),smoothstep(.45,.8,n.y)*.7),1.);}
  vec4 t=texture(uLeaf,leafUv(uv));float a=t.r;vec3 q=t.rgb/max(t.r,.02);
  float lod=max(0.,log2(max(length(dFdx(uv.xy)),length(dFdy(uv.xy)))*512.));
+ #ifdef ALPINE
+ if(uv.z>4.95){a*=1.15+lod*.10;return vec4(mix(vec3(.15,.13,.11),vec3(.33,.295,.25),q.g),a);}
+ #endif
  if(uv.z>4.95){a*=1.15+lod*.10;return vec4(mix(vec3(.105,.062,.052),vec3(.245,.165,.14),q.g),a);}
  if(uv.z>3.95){float load=clamp((uv.z-4.)/.9,0.,1.);a=clamp((a*(1.+lod*.14)-.45)*2.2+.5,0.,1.);
   vec3 c=mix(vec3(.010,.021,.016),vec3(.050,.086,.052),q.g)*mix(vec3(1.),vec3(1.10,1.04,.90),rnd*.6);
   float lk=min(lod*.35,1.),e=mix(.62,.06,load),w=mix(.10,.34,lk);
   float sn=smoothstep(e-w,e+w,q.b)*mix(.86,.93,load)*front*smoothstep(.05,.5,n.y);
+  #ifdef ALPINE
+  sn*=.62;c*=mix(vec3(.62,.70,.66),vec3(1.08,1.02,.80),fract(rnd*5.3)); // blue-black to olive
+  #endif
   sn=max(sn,smoothstep(.62,1.,load)*(.40+.40*q.g)*mix(.55,1.,front)); // rime on every needle
   return vec4(mix(c*(front>.5?1.:.75),vec3(.82,.86,.91),sn),a);}
  if(uv.z>1.5){a*=1.15+lod*.10;return vec4(mix(vec3(.105,.09,.08),vec3(.225,.20,.18),q.g),a);}
@@ -173,7 +191,8 @@ float treeCut(vec4 uv){return treeCard(uv.z)<.5?1.:texture(uLeaf,leafUv(uv)).r-(
   const pick = (r, n) => Math.min(n - 1, (r * n) | 0);
   const kindOf = (type, r, plaster = 0) => {
     if (type === 2) return r < plaster ? 9 + pick(r / plaster, 2) : 6 + pick((r - plaster) / (1 - plaster), 3);
+    if (type > 3) { const q = Math.pow(r, 1 - 0.6 * plaster); return type === 4 ? 13 + pick(r, 2) : type === 7 ? 21 + pick(r, 2) : (type === 5 ? 15 : 18) + pick(q, 3); } // the last of three carries the most snow
     return type === 3 ? 11 + pick(r, 2) : (type === 1 ? 0 : 3) + pick(r, 3);
   };
-  NV.trees = { count: 13, mesh: treeMesh, leafCanvas, kindOf, conifer: (kind) => kind < 3 || (kind > 5 && kind < 11), glsl };
+  NV.trees = { count: 23, mesh: treeMesh, leafCanvas, kindOf, conifer: (kind) => kind < 3 || (kind > 5 && kind < 11) || kind > 14, glsl };
 })();

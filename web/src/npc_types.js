@@ -20,7 +20,7 @@
   const { PI, sqrt, min, max, round, abs, floor } = Math;
   const clamp = (v, a, b) => (v < a ? a : v > b ? b : v), lerp = (a, b, t) => a + (b - a) * t;
   const lin = (v) => (v <= 0.04045 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4)), C = (h) => [lin((h >> 16) / 255), lin(((h >> 8) & 255) / 255), lin((h & 255) / 255)];
-  const LEVELS = ['novice', 'intermediate', 'advanced'];
+  const LEVELS = ['novice', 'intermediate', 'advanced', 'expert'];
   const seeded = (s) => () => { s = (s + 0x6d2b79f5) | 0; let q = Math.imul(s ^ (s >>> 15), 1 | s); q = (q + Math.imul(q ^ (q >>> 7), 61 | q)) ^ q; return ((q ^ (q >>> 14)) >>> 0) / 4294967296; };
   const dice = (rng) => {
     const u = (a, b) => a + (b - a) * rng(), bell = (a, b) => a + ((b - a) * (rng() + rng() + rng())) / 3, is = (q) => rng() < q, of = (L) => L[min(L.length - 1, floor(rng() * L.length))];
@@ -93,12 +93,12 @@
   const SKIN = [0xf0c8a8, 0xe8b894, 0xdba67e, 0xe9bfa2, 0xc98f66, 0xa56d47, 0x7d4e33, 0x5d3a28], HAIR = [0x2a1d16, 0x4a3020, 0x6b4527, 0x9a6a38, 0xc79a56, 0x1a1615, 0x8c3f22];
   const GOGGLE = [0x1a1c22, 0x1a1c22, 0x2f6fb0, 0xd07a2a, 0x8a3f9c, 0x2c8f7c, 0xb8862c, 0xa33a3a], GLOVE = [0x1d1f25, 0x1d1f25, 0x33373f, 0x6b4a2e, 0x7d8288, 0x25345a], BOOT = [0x1f2127, 0x2b2f38, 0xd8d8d4, 0x9c2f2a, 0x30507f, 0x74787e];
   // each school and patrol wears one uniform per mountain
-  const UNIFORM = { nashoba: { instructor: [0x1f55b5, 0x20232a, 0xf0c12f], patrol: [0xc4161c, 0x1c1e23, 0xf4f4f1] }, attitash: { instructor: [0x0f8a8d, 0x20232a, 0xf4f4f1], patrol: [0xc4161c, 0x1c1e23, 0xf4f4f1] } };
+  const UNIFORM = { nashoba: { instructor: [0x1f55b5, 0x20232a, 0xf0c12f], patrol: [0xc4161c, 0x1c1e23, 0xf4f4f1] }, attitash: { instructor: [0x0f8a8d, 0x20232a, 0xf4f4f1], patrol: [0xc4161c, 0x1c1e23, 0xf4f4f1] }, snowbird: { instructor: [0x3a4a5e, 0x20232a, 0xdd7327], patrol: [0xc4161c, 0x1c1e23, 0xf4f4f1] } };
   const lum = (c) => 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
   const spruce = C(0x25463f), nearPlayer = (c) => { const q = (v) => Math.cbrt(v); return abs(q(c[0]) - q(spruce[0])) + abs(q(c[1]) - q(spruce[1])) + abs(q(c[2]) - q(spruce[2])) < 0.16; };
 
   function dress(D, type, p, o) {
-    const { of, is, u, by } = D, age = p.age, uni = (UNIFORM[o.world] || UNIFORM.nashoba)[type];
+    const { of, is, u, by } = D, age = p.age, big = o.world === 'snowbird', uni = (UNIFORM[o.world] || UNIFORM.nashoba)[type];
     const fade = u(0.86, 1.1), hue = (h, k = 1) => { const c = C(h), g = lum(c); return c.map((v) => clamp(lerp(v, g, 0.04) * k * u(0.95, 1.05), 0.008, 0.86)); };
     const look = { pattern: 0, bib: null, backpack: null, onePiece: false, mark: null, goggles: C(of(GOGGLE)), gloves: C(of(GLOVE)), boots: C(of(BOOT)), skin: C(of(SKIN)), hair: C(age > 62 ? of([0xc9c7c2, 0x9d9a94, 0xe2dfd8]) : of(HAIR)) };
     if (uni) { const s = type === 'patrol'; look.jacket = C(uni[0]); look.pants = C(uni[1]); look.accent = C(uni[2]); look.pattern = s ? 2 : 1; look.mark = s ? 'patrol' : 'school'; look.helmet = C(s ? of([0xf0f0ec, 0x1c1e23]) : of([0x1c1e23, 0xf0f0ec, uni[0]])); look.hat = C(uni[0]); look.skis = C(of([0x1c1e23, 0xf0f0ec, 0xd13a2c, 0x2a5cad])); look.gloves = C(0x24262c); look.backpack = s ? C(0x24262c) : is(0.3) ? C(0x3a3e47) : null; look.helmetOn = true; return look; }
@@ -112,8 +112,8 @@
     if (nearPlayer(look.jacket)) look.jacket = C(W.slate);
     // read against snow and against dark trees: never white from head to toe, never black from head to toe
     const lj = lum(look.jacket), lp = lum(look.pants); if (lj > 0.45 && lp > 0.4) look.pants = C(W.navy); if (max(lj, lp) < 0.06) { look.helmet = C(W[of(['snow', 'orange', 'lime', 'red'])]); look.accent = look.helmet.slice(); if (!look.pattern) look.pattern = of([1, 2]); }
-    look.helmetOn = is(type === 'kid' ? 1 : type === 'teen' ? 0.9 : type === 'senior' ? 0.68 : 0.84);
-    if (type !== 'kid' && is(type === 'teen' ? 0.1 : 0.14)) look.backpack = C(W[of(['char', 'ink', 'slate', 'orange', 'olive'])]);
+    look.helmetOn = is(type === 'kid' ? 1 : big ? 0.95 : type === 'teen' ? 0.9 : type === 'senior' ? 0.68 : 0.84);
+    if (type !== 'kid' && is(big ? (p.skill > 0.6 ? 0.48 : 0.25) : type === 'teen' ? 0.1 : 0.14)) look.backpack = C(W[of(['char', 'ink', 'slate', 'orange', 'olive'])]);
     if (o.bib) look.bib = C(o.bib); else if (type === 'teen' && !p.board && p.skill > 0.6 && is(0.12)) look.bib = C(of([0xf4f4f1, 0xe8452f, 0x2f7fd8])); // race team training
     return look;
   }
@@ -142,6 +142,9 @@
   };
   const SKILL = { wedge: [0.05, 0.25], 'wedge-christie': [0.25, 0.42], cautious: [0.28, 0.5], parallel: [0.5, 0.78], carver: [0.8, 0.98], bomber: [0.52, 0.82] };
   const pickStyle = (D, type, p, site) => { const att = site === 'attitash';
+    if (site === 'snowbird') { // the steep ones come here for a reason
+      if (type === 'kid' && p.age > 8.5) return D.by({ parallel: 48, 'wedge-christie': 24, bomber: 16, wedge: 8, cautious: 4 }); if (type === 'teen') return D.by({ parallel: 42, bomber: 34, carver: 21, cautious: 3 }); if (type === 'senior') return D.by({ carver: 60, parallel: 34, cautious: 6 });
+      if (type === 'adult') return D.by({ parallel: 45, carver: 35, bomber: 12, cautious: 5, 'wedge-christie': 2, wedge: 1 }); }
     if (type === 'kid') return p.age < 6.5 ? (D.is(0.95) ? 'wedge' : 'wedge-christie') : p.age < 8.5 ? D.by({ wedge: att ? 60 : 68, 'wedge-christie': 27, parallel: 8 }) : D.by({ wedge: 18, 'wedge-christie': 36, parallel: att ? 34 : 28, bomber: 12, cautious: 6 });
     if (type === 'teen') return D.by({ bomber: 40, parallel: 32, carver: att ? 14 : 8, cautious: att ? 8 : 14, 'wedge-christie': att ? 2 : 6 });
     if (type === 'senior') return D.by({ carver: 55, parallel: 27, cautious: 18 });
@@ -151,8 +154,8 @@
   const turns = (p) => { p.turnR = max(p.turnR, (p.vCruise * p.vCruise) / (9.81 * lerp(0.3, 0.92, p.skill))); const T = clamp((2 * PI * sqrt(p.turnR * p.turnAmp)) / p.vCruise, 2.2, 14); p.turnAmp = ((T * p.vCruise) / (2 * PI)) ** 2 / p.turnR; p.turnPeriod = T; return p; };
 
   function make(i, rng, site = 'nashoba', o = {}) {
-    rng = rng || seeded(i * 7919 + 17); const D = dice(rng), { u, bell, is } = D, att = site === 'attitash';
-    const type = o.type || D.by(att ? { kid: 27, teen: 14, adult: 44, senior: 10.5, instructor: 2.5, patrol: 2 } : { kid: 34, teen: 24, adult: 32, senior: 4.5, instructor: 3, patrol: 2.5 });
+    rng = rng || seeded(i * 7919 + 17); const D = dice(rng), { u, bell, is } = D, big = site === 'snowbird', att = site === 'attitash' || big;
+    const type = o.type || D.by(big ? { kid: 11, teen: 13, adult: 63, senior: 9, instructor: 2.2, patrol: 1.8 } : att ? { kid: 27, teen: 14, adult: 44, senior: 10.5, instructor: 2.5, patrol: 2 } : { kid: 34, teen: 24, adult: 32, senior: 4.5, instructor: 3, patrol: 2.5 });
     const p = body(D, type, o), kid = type === 'kid', pro = type === 'instructor' || type === 'patrol';
     p.board = o.board !== undefined ? o.board : !pro && type !== 'senior' && p.age > 8 && is(type === 'teen' ? 0.34 : kid ? 0.07 : p.age < 36 ? 0.24 : 0.07);
     let st = o.style || pickStyle(D, type, p, site); if (p.board && (st === 'wedge' || st === 'wedge-christie')) st = 'cautious'; // no pizza on a board
@@ -163,7 +166,7 @@
     p.vMax = p.vCruise + u(...S.x); p.turnR = u(...S.R) * (kid ? 0.85 : 1); p.turnAmp = u(...S.A); p.rhythm = u(...S.y); p.lean = u(...S.n); if (type === 'senior' && st === 'carver') { p.rhythm = u(0.93, 1); p.lean = u(0.7, 0.88); } turns(p);
     // how steep: Attitash's blacks are for the strong, a few brave teens overreach
     const nerve = p.skill + (type === 'teen' ? 0.1 : type === 'senior' ? -0.04 : 0) + u(-0.07, 0.07); p.courage = clamp(nerve * 0.9 + (st === 'bomber' ? 0.2 : 0) - (st === 'cautious' ? 0.15 : 0), 0.03, 1);
-    const lv = nerve < 0.2 ? 0 : nerve < 0.62 ? 1 : 2; p.maxLevel = LEVELS[lv]; p.minLevel = LEVELS[lv === 2 && p.skill > 0.72 && is(0.6) ? 1 : 0]; p.glades = att && lv === 2 && !pro && is(0.3); p.air = type === 'teen' ? u(0.3, 0.9) : kid ? u(0, 0.4) * p.skill * 2 : u(0, 0.25);
+    const lv = nerve < 0.2 ? 0 : big ? (nerve < 0.5 ? 1 : nerve < 0.74 ? 2 : 3) : nerve < 0.62 ? 1 : 2; p.maxLevel = LEVELS[lv]; p.minLevel = LEVELS[lv >= 2 && p.skill > 0.72 && is(0.6) ? 1 : 0]; p.glades = att && lv >= 2 && !pro && is(0.3); p.air = type === 'teen' ? u(0.3, 0.9) : kid ? u(0, 0.4) * p.skill * 2 : u(0, 0.25);
     p.line = st === 'wedge' ? u(-0.55, 0.55) : clamp((is(0.5) ? 1 : -1) * (st === 'cautious' ? u(0.4, 0.8) : u(0, 0.75)), -1, 1);
     p.patience = clamp(type === 'teen' ? u(0.1, 0.5) : kid ? u(0.2, 0.7) : type === 'senior' ? u(0.7, 1) : pro ? u(0.85, 1) : u(0.35, 0.95), 0, 1);
     p.fallRate = pro ? 0.004 : (kid ? lerp(0.62, 0.22, small) : 0.03) * u(0.6, 1.4) + (st === 'wedge' && !kid ? 0.3 : 0) + (st === 'wedge-christie' ? 0.12 : 0) + (st === 'cautious' ? (p.board ? 0.3 : 0.09) : 0) + (st === 'bomber' ? 0.09 : 0); if (st === 'carver' && !pro) p.fallRate = u(0.008, 0.02);
@@ -172,6 +175,7 @@
     p.restFor = (st === 'cautious' || type === 'senior' ? u(8, 20) : kid ? u(4, 10) : u(5, 13)); p.chat = kid ? u(0.45, 1) : type === 'teen' ? u(0.3, 1) : pro ? u(0.6, 0.9) : u(0.1, 0.85); p.wave = pro ? u(0.6, 1) : kid ? u(0.4, 1) : u(0.1, 0.7);
     p.poles = !p.board && (kid ? p.age > 8 || (p.age > 7 && is(0.3)) : !(st === 'wedge' && is(0.4)) && !(type === 'teen' && is(0.06))); p.leash = !!o.leash;
     p.ski = clamp(p.h * (p.board ? 0.88 : st === 'carver' ? 0.97 : st === 'wedge' ? 0.8 : 0.92) + (p.board && kid ? 0 : u(-0.03, 0.03)), 0.7, 1.88);
+    if (big && !p.board) p.fat = kid ? 1.05 : st === 'carver' && p.skill < 0.86 ? 1.08 : u(1.12, 1.42); // width of the skis, 1 = narrow piste skis
     p.voice = kid ? { kind: 'kid', pitch: clamp(lerp(2.15, 1.65, clamp((p.h - 0.95) / 0.5, 0, 1)) + u(-0.07, 0.07), 1.55, 2.2) } : p.sex === 'f' ? { kind: 'f', pitch: clamp((type === 'teen' ? 1.5 : type === 'senior' ? 1.18 : 1.34) - (p.h - 1.64) * 0.7 - (p.w - 0.98) * 0.35 + u(-0.06, 0.06), 1.05, 1.62) } : { kind: 'm', pitch: clamp((type === 'teen' ? (p.age < 14.5 ? 1.3 : 1.06) : 0.92) - (p.h - 1.78) * 0.7 - (p.w - 1.05) * 0.5 + u(-0.05, 0.05), 0.7, 1.4) };
     p.look = dress(D, type, p, { world: site, used: o.used, bib: o.bib });
     return { type, p };
@@ -182,10 +186,10 @@
   const lvl = (m) => LEVELS.indexOf(m.p.maxLevel);
 
   function groups(rng, n, site = 'nashoba') {
-    const D = dice(rng), { u, is, of, by } = D, att = site === 'attitash', out = [], used = []; if (att) rng(); let left = n, id = 0;
+    const D = dice(rng), { u, is, of, by } = D, big = site === 'snowbird', att = site === 'attitash' || big, out = [], used = []; if (att) rng(); let left = n, id = 0;
     const SIZE = { solo: () => 1, pair: () => 2, family: () => +by({ 2: 22, 3: 38, 4: 40 }), friends: () => +by({ 3: 60, 4: 30, 5: 10 }), class: () => 1 + +by({ 3: 20, 4: 35, 5: 30, 6: 15 }) };
-    const kinds = deck(att ? { solo: 24, pair: 18, family: 34, friends: 11, class: 13 } : { solo: 19, pair: 13, family: 31, friends: 21, class: 16 }, rng);
-    const lone = deck(att ? { adult: 55, senior: 20, teen: 11, patrol: 9, kid: 5 } : { adult: 42, teen: 27, senior: 9, patrol: 12, kid: 10 }, rng), duo = deck(att ? { couple: 52, seniors: 28, teens: 12, mates: 8 } : { couple: 38, seniors: 16, teens: 34, mates: 12 }, rng), one = () => 1;
+    const kinds = deck(big ? { solo: 31, pair: 27, family: 13, friends: 21, class: 8 } : att ? { solo: 24, pair: 18, family: 34, friends: 11, class: 13 } : { solo: 19, pair: 13, family: 31, friends: 21, class: 16 }, rng);
+    const lone = deck(big ? { adult: 72, senior: 11, teen: 8, patrol: 9 } : att ? { adult: 55, senior: 20, teen: 11, patrol: 9, kid: 5 } : { adult: 42, teen: 27, senior: 9, patrol: 12, kid: 10 }, rng), duo = deck(big ? { couple: 46, seniors: 13, teens: 10, mates: 31 } : att ? { couple: 52, seniors: 28, teens: 12, mates: 8 } : { couple: 38, seniors: 16, teens: 34, mates: 12 }, rng), one = () => 1;
     const bibs = BIBS.map((b) => [rng(), b]).sort((a, b) => a[0] - b[0]).map((b) => b[1]); let classes = 0;
     const mk = (type, o = {}) => make(id++, rng, site, { type, used, ...o });
     while (left > 0) {
@@ -195,13 +199,13 @@
       else if (kind === 'pair') { const t = duo(one);
         if (t === 'teens') m = [mk('teen'), mk('teen')]; else if (t === 'mates') { const sex = of(['f', 'm']); m = [mk('adult', { sex }), mk('adult', { sex })]; }
         else { const a = t === 'couple' ? u(20, 58) : u(62, 77), T = t === 'couple' ? 'adult' : 'senior'; m = [mk(T, { sex: 'm', age: a }), mk(T, { sex: 'f', age: clamp(a + u(-5, 4), T === 'senior' ? 62 : 19, T === 'senior' ? 79 : 60) })]; if (is(0.45)) m.reverse(); } }
-      else if (kind === 'family') { const kids = k < 3 ? 1 : k === 3 ? (is(0.55) ? 1 : 2) : 2, base = u(4.2, 9.6), ch = [], pa = []; // one parent leads, the children follow, the other parent sweeps
+      else if (kind === 'family') { const kids = k < 3 ? 1 : k === 3 ? (is(0.55) ? 1 : 2) : 2, base = big ? u(5.5, 10.6) : u(4.2, 9.6), ch = [], pa = []; // one parent leads, the children follow, the other parent sweeps
         for (let j = 0; j < k - kids; j++) pa.push(mk('adult', { sex: (j === 0) === is(0.5) ? 'm' : 'f', age: base + u(26, 38), style: by(att ? { parallel: 50, carver: 28, cautious: 22 } : { parallel: 50, carver: 14, cautious: 36 }), board: is(0.07) })); if (pa[1] && pa[0].p.sex === pa[1].p.sex && is(0.9)) { pa[1] = mk('adult', { sex: pa[0].p.sex === 'm' ? 'f' : 'm', age: pa[0].p.age + u(-4, 4), style: 'parallel', board: false }); }
         for (let j = 0; j < kids; j++) { const age = min(11.8, base + j * u(1.6, 3)); ch.push(mk('kid', { age, leash: age < 5.6 && j === 0 && is(0.35) })); }
         if (kids === 2 && is(0.2)) for (const c of ['jacket', 'pants', 'accent']) ch[1].p.look[c] = ch[0].p.look[c].slice(); // hand-me-down twins: same shop, same coat
         const kin = pa[0].p.look; for (const q of [...ch, ...pa]) if (is(0.88)) { q.p.look.skin = kin.skin.slice(); if (is(0.6)) q.p.look.hair = kin.hair.slice(); }
         ch.sort((a, b) => a.p.vCruise - b.p.vCruise); const tow = ch[0].p.leash; m = pa.length > 1 ? [pa[0], ...ch, pa[1]] : tow || is(0.35) ? [...ch, pa[0]] : [pa[0], ...ch]; }
-      else if (kind === 'friends') { const T = is(att ? 0.45 : 0.72) ? 'teen' : 'adult', age = T === 'teen' ? u(13, 17.5) : u(20, 45), sex = is(0.55) ? of(['f', 'm']) : undefined; for (let j = 0; j < k; j++) m.push(mk(T, { sex, age: clamp(age + u(-1.2, 1.2), 13, 60) })); m.sort((a, b) => b.p.vCruise - a.p.vCruise); }
+      else if (kind === 'friends') { const T = is(big ? 0.24 : att ? 0.45 : 0.72) ? 'teen' : 'adult', age = T === 'teen' ? u(13, 17.5) : u(20, 45), sex = is(0.55) ? of(['f', 'm']) : undefined; for (let j = 0; j < k; j++) m.push(mk(T, { sex, age: clamp(age + u(-1.2, 1.2), 13, 60) })); m.sort((a, b) => b.p.vCruise - a.p.vCruise); }
       else { const bib = bibs[classes++ % bibs.length], tots = is(0.6), age = tots ? u(4.4, 6.2) : u(6.8, 8.8); m = [mk('instructor')]; const ch = []; for (let j = 1; j < k; j++) ch.push(mk('kid', { age: max(4, age + u(-0.8, 0.8)), style: tots || is(0.6) ? 'wedge' : 'wedge-christie', board: false, bib })); ch.sort((a, b) => a.p.skill - b.p.skill); m.push(...ch); } // the most timid right behind the instructor
       if (!g) { // the slowest sets the pace and the group's hill
         const lo = min(...m.map((q) => q.p.vCruise)), hi = max(...m.map((q) => q.p.vCruise)), level = min(...m.map(lvl)), snake = kind === 'class', fam = kind === 'family' || snake, pace = fam ? lo : lo + (hi - lo) * 0.25, amp = snake ? u(3.2, 4.8) : 0;

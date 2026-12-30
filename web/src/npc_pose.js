@@ -79,11 +79,12 @@
       hx: abs(r('thighL', 0)) * x('pelvis'), wy: (r('chest', 1) - r('pelvis', 1)) * y('pelvis'), ny: (r('head', 1) - r('chest', 1)) * y('chest'), sy: (r('armL', 1) - r('chest', 1)) * y('chest'), sx: abs(r('armL', 0)) * x('chest'), bum: 0.115 * S[B.pelvis * 3 + 2],
       x: new Float64Array(N), v: new Float64Array(N), fresh: true, mode: '', off: V(12), was: V(12), num: V(6), plant: 1, push: false, goofy: !!(npc.ai && npc.ai.goofy), free: h(6) - 0.5 > 0.35 ? 0 : 1, // free: the hand that waves and talks; the other one keeps the poles on the chair
       kn: V(6), kd: V(6), hold: 0, // num: last x, y, z, vertical speed, pole phase, shuffle phase; numbers live in arrays so that the shape of this object never changes
-      hide: [], small: smooth(-1.55, -1.25, -p.h), fists: 0.5, // small: 1 = tucks like a child, higher and looser
+      isB: !!p.board, free0: 1, hide: [], small: smooth(-1.55, -1.25, -p.h), fists: 0.5, // small: 1 = tucks like a child, higher and looser
     };
-    q.sk = min(1, S[B.foreL * 3 + 1] * 1.02); // hand distances follow the length of the arms
+    q.free0 = q.free; q.sk = min(1, S[B.foreL * 3 + 1] * 1.02); // hand distances follow the length of the arms
     q.fists = (mix(0.066, 0.095, q.small) * q.k - q.sx) / q.sk; // wrists this far from the middle in a tuck: the gloves just touch
     const no = q.hide; if (!q.poles) no.push(B.poleL, B.poleR); if (p.board) no.push(B.skiL, B.skiR); else no.push(B.board); if (l.helmetOn === false) no.push(B.helmet); else no.push(B.hat); if (!l.backpack) no.push(B.pack);
+    if (p.fat) { S[B.skiL * 3] *= p.fat; S[B.skiR * 3] *= p.fat; }
     if (!(p.sex === 'f' && npc.type !== 'senior' ? h(8) < 0.72 : h(8) < 0.03)) no.push(B.hair);
     return q;
   }
@@ -206,6 +207,8 @@
         if (q.poles) { hand(0, 0.12, -0.24, 0.30, e); hand(1, 0.12, -0.24, 0.30, e); pole(0, 0.12, -1, -0.10, e); pole(1, 0.12, -1, -0.10, e); } else { hand(0, 0.03, -0.44, 0.22, e); hand(1, 0.03, -0.44, 0.22, e); }
         const du = sat(f.dust); if (du > 0) { const g = sin(t * 13), g2 = sin(t * 13 + 2.4); A[tp] += 0.30 * du; A[cy] += 0.20 * sin(t * 4) * du; A[hp] += 0.35 * du; hand(0, -0.02, -0.46 + 0.09 * g, 0.16, du); hand(1, -0.02, -0.46 + 0.09 * g2, 0.16, du); pole(0, 0.7, -0.45, -0.6, du); pole(1, 0.7, -0.45, -0.6, du); } }
     }
+    if (k.carry > 0.5) { const w = 1 - down; q.hold = 0; hand(1, 0.05, -0.17, 0.30, w); elbow(1, 0.35, w); // the right hand holds the skis against the shoulder
+      if (k.hold > 0.01) { const g = 0.012 * sin(T * 2.7); hand(0, 0.12, (hash(q.seed, 71) < 0.5 ? 0.16 : -0.06) + g, 0.36, k.hold * w * (1 - max(wv, 0.7 * talk))); elbow(0, 0.5, k.hold); A[side] += 0.02 * sin(T * 0.9) * k.hold; } }
     if (A[tk] > 0) A[tk] *= (1 - down) * (1 - sitting) * (1 - air) * (1 - brake) * (1 - max(wv, ch, five)) * (sk > 0 ? 0.1 : 1) * (pc > 0 && q.poles ? 1 - bump(clamp(pc / 0.82, 0, 1)) : 1);
     // breathing, deeper after some work
     const br = sin(T * (kid ? 2.6 : 1.9)); A[tp] += 0.010 * br; A[shrug] += 0.005 * br + (rest > 0.5 ? 0.004 : 0);
@@ -235,8 +238,9 @@
       putF(out, i ? B.footR : B.footL, F, n, S, REST); putF(out, i ? B.skiR : B.skiL, F, sole[i], S, REST);
     }
   }
+  let floorY = 0; const onFloor = () => floorY; // in a tunnel or a cabin the snow is somewhere else
   function arms(npc, q, t, out, wSit, wLow, bend) {
-    const X = q.x, S = q.S, k = q.k, hAt = NV.engine && NV.engine.heightAt, follow = max(wLow, 0.32), tuk = sat(X[tk]);
+    const X = q.x, S = q.S, k = q.k, hAt = npc.floor === npc.floor ? (floorY = npc.floor, onFloor) : NV.engine && NV.engine.heightAt, follow = max(wLow, 0.32), tuk = sat(X[tk]);
     // ---- arms. The hands live in a frame that turns with the chest but stays more level than it
     turn(fB, X[cy], X[cr] * mix(0.55, 1, wLow), bend * follow, fM);
     for (let i = 0; i < 2; i++) {
@@ -276,16 +280,26 @@
     }
   }
 
+  // skis (or the board) stand on their tails beside the boots, sole to sole, the poles with them; lifted a hand's breadth while he walks
+  let TAIL = 0; function carried(npc, q, out) {
+    if (!TAIL) { const m = BO.lods[2], s = m.skin; TAIL = 0.5; for (let i = 0; i < m.pos.length / 3; i++) if (s[i * 4] === B.skiL && s[i * 4 + 2] > 0.5) TAIL = max(TAIL, m.pos[i * 3 + 2]); }
+    const S = q.S, k = q.k, g = gp[1], u = min(1, npc.v0 / 0.6 || 0), y = npc.y + 0.02 + 0.10 * u, fx = fT[6], fz = fT[8], rx = fT[0], rz = fT[2], half = q.isB ? 0.77 * S[B.board * 3] : TAIL * S[B.skiL * 3 + 2], bx = npc.x + rx * 0.27 * k + fx * 0.26 * k, bz = npc.z + rz * 0.27 * k + fz * 0.26 * k;
+    let ax = g[0] - bx + rx * 0.05, ay = max(0.4, g[1] - y), az = g[2] - bz + rz * 0.05, l = len3(ax, ay, az); ax /= l; ay /= l; az /= l; // from the tails through the fist
+    let d = fx * ax + fz * az, ux = fx - ax * d, uy = -ay * d, uz = fz - az * d; l = len3(ux, uy, uz) || 1; ux /= l; uy /= l; uz /= l; const px = uy * az - uz * ay, py2 = uz * ax - ux * az, pz = ux * ay - uy * ax; tmp[0] = bx + ax * half; tmp[1] = y + ay * half; tmp[2] = bz + az * half;
+    if (q.isB) { put(out, B.board, -ax, -ay, -az, ux, uy, uz, -ay * uz + az * uy, -az * ux + ax * uz, -ax * uy + ay * ux, tmp, S, REST); return; }
+    for (let i = 0; i < 2; i++) { const s = i ? 1 : -1, o = 0.004 * s; bp[0] = tmp[0] + ux * o; bp[1] = tmp[1] + uy * o; bp[2] = tmp[2] + uz * o; const X = -px * s, Y = -py2 * s, Z = -pz * s; put(out, i ? B.skiR : B.skiL, X, Y, Z, ux * s, uy * s, uz * s, -ax, -ay, -az, bp, S, REST); } // tips up
+    if (q.poles) for (let i = 0; i < 2; i++) { const s = i * 2 - 1; bp[0] = g[0] + px * (0.05 + 0.02 * i) + ux * 0.03 * s; bp[1] = g[1] + 0.06; bp[2] = g[2] + pz * (0.05 + 0.02 * i) + uz * 0.03 * s; put(out, i ? B.poleR : B.poleL, px, py2, pz, ux, uy, uz, -ax, -ay, -az, bp, S, REST); }
+  }
   function stance(gs) { for (let j = 0; j < 3; j++) { fM[j] = -gs * fA[6 + j]; fM[3 + j] = fA[3 + j]; fM[6 + j] = gs * fA[j]; } turn(fM, -0.22, 0, 0, fF[0]); turn(fM, 0.22, 0, 0, fF[1]); } // boots across the board, toes a little out
 
   // Everything needed from an NPC is copied into one record first. Other modules hang their own fields on NPCs, so these come in many object shapes; the big functions only ever see this one and stay fast.
-  const SK = ['edge', 'carve', 'brake', 'wedge', 'tuck', 'crouch', 'pole', 'skate', 'lean', 'look', 'wave', 'sit', 'bar', 'talk', 'nod', 'five', 'cheer'], FN = ['t', 'side', 'spin', 'ax', 'ay', 'az', 'slide', 'k', 'down', 'shake', 'dust', 'force', 'turns'], h5 = 0.5;
+  const SK = ['edge', 'carve', 'brake', 'wedge', 'tuck', 'crouch', 'pole', 'skate', 'lean', 'look', 'wave', 'sit', 'bar', 'talk', 'nod', 'five', 'cheer', 'carry', 'hold'], FN = ['t', 'side', 'spin', 'ax', 'ay', 'az', 'slide', 'k', 'down', 'shake', 'dust', 'force', 'turns'], h5 = 0.5;
   const half = () => ({ x: h5, y: h5, z: h5, yaw: h5, pitch: h5, roll: h5 }), rec = (l) => { const o = {}; for (const n of l) o[n] = h5; return o; };
-  const I = { mode: '', x: h5, y: h5, z: h5, vx: h5, vy: h5, vz: h5, v: h5, yaw: h5, seatY: h5, falls: h5, air: false, sk: rec(SK), feet: [half(), half()], fall: null, bark: null, bump: null }, Fl = { stage: '', style: '', ...rec(FN) }, Bk = { kind: '', t: h5 }, Bm = rec(['t', 'side', 'force']);
+  const I = { mode: '', x: h5, y: h5, z: h5, vx: h5, vy: h5, vz: h5, v: h5, v0: h5, yaw: h5, seatY: h5, floor: h5, falls: h5, air: false, sk: rec(SK), feet: [half(), half()], fall: null, bark: null, bump: null }, Fl = { stage: '', style: '', ...rec(FN) }, Bk = { kind: '', t: h5 }, Bm = rec(['t', 'side', 'force']);
   const num = (v) => (v === v && v ? +v : 0);
   function read(n) {
-    I.mode = n.mode; I.x = n.x; I.y = n.y; I.z = n.z; I.vx = num(n.vx); I.vy = num(n.vy); I.vz = num(n.vz); I.v = num(n.v); I.yaw = num(n.yaw); I.falls = num(n.falls); I.air = !!n.air; I.seatY = n.seatY === undefined ? n.y + 0.72 : n.seatY;
-    const a = n.sk, b = I.sk; b.edge = num(a.edge); b.carve = num(a.carve); b.brake = num(a.brake); b.wedge = num(a.wedge); b.tuck = num(a.tuck); b.crouch = num(a.crouch); b.pole = num(a.pole); b.skate = num(a.skate); b.lean = num(a.lean); b.look = num(a.look); b.wave = num(a.wave); b.sit = num(a.sit); b.bar = num(a.bar); b.talk = num(a.talk); b.nod = num(a.nod); b.five = num(a.five); b.cheer = num(a.cheer);
+    I.mode = n.mode; I.x = n.x; I.y = n.y; I.z = n.z; I.vx = num(n.vx); I.vy = num(n.vy); I.vz = num(n.vz); I.v = I.v0 = num(n.v); I.yaw = num(n.yaw); I.falls = num(n.falls); I.air = !!n.air; I.seatY = n.seatY === undefined ? n.y + 0.72 : n.seatY; I.floor = n.floor === undefined ? NaN : n.floor;
+    const a = n.sk, b = I.sk; b.edge = num(a.edge); b.carve = num(a.carve); b.brake = num(a.brake); b.wedge = num(a.wedge); b.tuck = num(a.tuck); b.crouch = num(a.crouch); b.pole = num(a.pole); b.skate = num(a.skate); b.lean = num(a.lean); b.look = num(a.look); b.wave = num(a.wave); b.sit = num(a.sit); b.bar = num(a.bar); b.talk = num(a.talk); b.nod = num(a.nod); b.five = num(a.five); b.cheer = num(a.cheer); b.carry = num(a.carry); b.hold = num(a.hold); if (b.carry > 0.5) I.v = 0;
     for (let i = 0; i < 2; i++) { const f = n.feet[i], g = I.feet[i]; g.x = f.x; g.y = f.y; g.z = f.z; g.yaw = num(f.yaw); g.pitch = num(f.pitch); g.roll = num(f.roll); }
     const f = n.fall; if (f) { Fl.stage = f.stage; Fl.t = num(f.t); Fl.side = num(f.side); Fl.spin = num(f.spin); Fl.ax = num(f.ax); Fl.ay = num(f.ay); Fl.az = num(f.az); Fl.slide = num(f.slide); Fl.k = num(f.k); Fl.down = f.stage === 'up' ? num(f.down) : max(num(f.down), smooth(0, 0.35, num(f.t))); Fl.style = f.style || ''; Fl.shake = num(f.shake); Fl.dust = num(f.dust); Fl.force = num(f.force); Fl.turns = num(f.turns); I.fall = Fl; } else I.fall = null;
     const k = n.bark; if (k) { Bk.kind = k.kind; Bk.t = num(k.t); I.bark = Bk; } else I.bark = null;
@@ -301,6 +315,7 @@
   function solve(npc, q, t, dt, out) {
     dt = dt > 0 ? min(dt, 0.2) : 0; const X = q.x, S = q.S, k = q.k, mode = npc.mode, jump = abs(npc.x - q.num[0]) + abs(npc.y - q.num[1]) + abs(npc.z - q.num[2]);
     if (jump > 5 + 45 * dt) q.fresh = true;
+    const own = npc.sk.carry > 0.5; q.board = q.isB && !own; q.free = own ? 0 : q.free0;
     // ---- the skis, as given; when another module takes over, what is left of the old place melts away
     let y0 = npc.yaw || 0; for (let i = 0; i < 2; i++) { const g = npc.feet[i], o = i * 6; now[o] = g.x; now[o + 1] = g.y; now[o + 2] = g.z; now[o + 3] = g.yaw || 0; now[o + 4] = g.pitch || 0; now[o + 5] = g.roll || 0; }
     if (q.board) { // both feet across the board, whoever placed them
@@ -375,6 +390,7 @@
     if (q.board) put(out, B.board, -gs * fA[6], -gs * fA[7], -gs * fA[8], fA[3], fA[4], fA[5], -gs * fA[0], -gs * fA[1], -gs * fA[2], bp, S, REST);
 
     arms(npc, q, t, out, wSit, wLow, bend);
+    if (own) carried(npc, q, out);
     for (const n of q.hide) hide(out, n, n >= B.helmet && n <= B.pack ? head : pel);
     return out;
   }
